@@ -94,7 +94,7 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-
+import android.speech.RecognitionPart
 
 private val Paper = Color(0xFFF4F6F1)
 private val Ink = Color(0xFF1C2926)
@@ -1481,6 +1481,9 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
                 completeSilenceMillis,
             )
+            if (Build.VERSION.SDK_INT >= 34) {
+                putExtra(RecognizerIntent.EXTRA_REQUEST_WORD_TIMING, true)
+            }
             if (uiState.segmentedRecognitionEnabled &&
                 Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
             ) {
@@ -1554,7 +1557,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
         override fun onError(error: Int) {
             if (!finishRecognitionAttempt(attemptId)) return
             Log.e(
-                "SpeechRecognition",
+                "VG_DEBUG",
                 "Recognition failed: code=$error, language=${uiState.currentAnswerRecognitionLanguage}, " +
                     "onDevice=$speechRecognizerIsOnDevice, segmented=${uiState.segmentedRecognitionEnabled}, " +
                     "speechStarted=${speechStartedAtElapsedRealtime != null}, " +
@@ -1618,6 +1621,22 @@ class MainActivity : androidx.activity.ComponentActivity() {
             val finalAlternatives = results
                 ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
                 .orEmpty()
+            Log.d("VG_DEBUG", "onResults::finalAlternatives ${finalAlternatives.joinToString()}")
+            Log.d("VG_DEBUG", "onResults::latestPartialResults ${latestPartialResults.joinToString()}")
+
+            if (Build.VERSION.SDK_INT >= 34) {
+                val parts = results
+                    ?.getParcelableArrayList(
+                        SpeechRecognizer.RECOGNITION_PARTS,
+                        RecognitionPart::class.java
+                    )
+                    .orEmpty()
+
+                parts.forEach { part ->
+                    Log.d("VG_DEBUG", "${part.rawText} — ${part.timestampMillis} ms")
+                }
+            }
+
             val recognitionResults = recognitionResultsForFinalCallback(
                 latestPartialResults,
                 finalAlternatives,
@@ -1635,7 +1654,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     "partialAlternatives=${latestPartialResults.size}, finalAlternatives=${finalAlternatives.size}, " +
                     "segments=${recognizedSegments.size}",
             )
-            handleRecognition(recognitionResults)
+            handleRecognition(recognitionResults )
             recognizedSegments.clear()
             latestPartialResults = emptyList()
         }
@@ -1647,6 +1666,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 ?.takeIf { it.isNotEmpty() }
                 ?.toList()
                 .orEmpty()
+            Log.d("VG_DEBUG", "onPartialResults: ${latestPartialResults.joinToString()}")
+
         }
 
         private val recognizedSegments = mutableListOf<ArrayList<String>>()
@@ -3667,7 +3688,7 @@ internal fun recognitionResultsForFinalCallback(
     finalAlternatives: List<String>,
     recognizedSegments: List<ArrayList<String>>,
 ): List<ArrayList<String>> {
-    val alternatives = partialAlternatives.ifEmpty { finalAlternatives }
+    val alternatives = partialAlternatives.filter { it.isNotBlank() }.ifEmpty { finalAlternatives.filter { it.isNotBlank() } }
     return if (alternatives.isNotEmpty()) {
         listOf(ArrayList(alternatives))
     } else {
