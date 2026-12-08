@@ -16,6 +16,16 @@ android {
         versionName = "2.2.132"
 
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+
+        ndk {
+            abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86", "x86_64")
+        }
+
+        externalNativeBuild {
+            cmake {
+                cppFlags += listOf("-std=c++17")
+            }
+        }
     }
 
     // ВАЖНО: Выравнивание таргета компилятора Java на версию 17
@@ -27,6 +37,15 @@ android {
     // ВАЖНО: Выравнивание таргета компилятора Kotlin на версию 17
     kotlinOptions {
         jvmTarget = "17"
+    }
+
+    ndkVersion = "26.1.10909125"
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 
     buildFeatures {

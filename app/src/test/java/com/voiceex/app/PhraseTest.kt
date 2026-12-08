@@ -30,6 +30,14 @@ class PhraseTest {
     }
 
     @Test
+    fun whisperPromptIncludesEveryAcceptedTranslation() {
+        val phrase = PhraseParser.parse("Source phrase | First answer | Second answer").single()
+
+        assertEquals("First answer, Second answer", whisperInitialPrompt(phrase))
+        assertEquals("", whisperInitialPrompt(null))
+    }
+
+    @Test
     fun parsesTabSeparatedAcceptedTranslations() {
         val phrase = PhraseParser.parse("Source phrase\tFirst answer\tSecond answer").single()
 

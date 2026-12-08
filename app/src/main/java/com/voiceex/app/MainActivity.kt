@@ -9,10 +9,12 @@ import android.content.res.AssetManager
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.database.sqlite.SQLiteException
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.provider.OpenableColumns
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.RecognitionSupport
@@ -75,6 +77,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -88,6 +91,10 @@ import java.util.Locale
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.UUID
+import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 import android.util.Log
 import androidx.compose.foundation.text.selection.SelectionContainer
@@ -182,6 +189,10 @@ private data class PracticeUiState(
     val offlineRecognitionEnabled: Boolean = false,
     val segmentedRecognitionEnabled: Boolean = false,
     val offlineRecognitionStatus: String = "Checking on-device recognition...",
+    val whisperRecognitionEnabled: Boolean = false,
+    val whisperConfirmationEnabled: Boolean = false,
+    val whisperModelName: String = "No Whisper model selected.",
+    val whisperModelStatus: String = "Select a whisper.cpp .bin model file to enable Whisper.",
     val voiceStatus: String = "Loading voices...",
     val recognitionCompleteSilenceHalfSeconds: Int = DEFAULT_RECOGNITION_COMPLETE_SILENCE_HALF_SECONDS,
     val workOnMistakeRepetitions: Int = DEFAULT_MISTAKE_REPETITIONS,
@@ -223,6 +234,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
     private var speechRecognizer: SpeechRecognizer? = null
     private var speechRecognizerIsOnDevice: Boolean? = null
     private var textToSpeech: TextToSpeech? = null
+    private val whisperEngine = WhisperEngine()
+    private val whisperExecutor = Executors.newSingleThreadExecutor()
+    private var whisperAudioRecorder: WhisperAudioRecorder? = null
+    private var whisperAttemptId = 0L
     private var textToSpeechReady = false
     private var textToSpeechInitializationFailed = false
     private var pendingSpeech: PendingSpeech? = null
@@ -239,6 +254,11 @@ class MainActivity : androidx.activity.ComponentActivity() {
     private var lastCompletedSessionId: Long? = null
     private var currentSessionQuestionId: Long? = null
     private var isWorkingOnMistakes = false
+
+    private val whisperModelPicker =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) importWhisperModel(uri)
+        }
 
     private val microphonePermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
@@ -288,6 +308,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
         loadSavedMistakeThreshold()
         loadSavedRecognitionLanguage()
         loadSavedOfflineRecognition()
+        loadSavedWhisperSettings()
         loadSavedSegmentedRecognition()
         loadSavedRecognitionCompleteSilence()
         setContent {
@@ -321,6 +342,9 @@ class MainActivity : androidx.activity.ComponentActivity() {
                             onChooseStudyVoice = ::saveStudyVoice,
                             onChooseStudyRecognitionLanguage = ::saveStudyRecognitionLanguage,
                             onOfflineRecognitionChange = ::saveOfflineRecognition,
+                            onWhisperRecognitionChange = ::saveWhisperRecognition,
+                            onWhisperConfirmationChange = ::saveWhisperConfirmation,
+                            onChooseWhisperModel = { whisperModelPicker.launch(arrayOf("*/*")) },
                             onSegmentedRecognitionChange = ::saveSegmentedRecognition,
                             onRecognitionSilenceChange = ::saveRecognitionCompleteSilence,
                             onMistakeRepetitionsChange = ::saveMistakeRepetitions,
@@ -495,6 +519,101 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 recognizerAvailable = isOnDeviceRecognizerAvailable(),
             ),
         )
+    }
+
+    private fun loadSavedWhisperSettings() {
+        val preferences = getPreferences(MODE_PRIVATE)
+        val modelPath = preferences.getString(WHISPER_MODEL_PATH_KEY, null)
+            ?.takeIf { File(it).isFile }
+        uiState = uiState.copy(
+            whisperRecognitionEnabled = preferences.getBoolean(WHISPER_RECOGNITION_KEY, false),
+            whisperConfirmationEnabled = preferences.getBoolean(WHISPER_CONFIRMATION_KEY, false),
+            whisperModelName = preferences.getString(WHISPER_MODEL_NAME_KEY, null)
+                ?: "No Whisper model selected.",
+            whisperModelStatus = if (modelPath == null) {
+                "Select a whisper.cpp .bin model file to enable Whisper."
+            } else {
+                "Whisper model is ready."
+            },
+        )
+    }
+
+    private fun saveWhisperRecognition(enabled: Boolean) {
+        getPreferences(MODE_PRIVATE).edit().putBoolean(WHISPER_RECOGNITION_KEY, enabled).apply()
+        updateState { copy(whisperRecognitionEnabled = enabled) }
+        restartActiveRecognition()
+    }
+
+    private fun saveWhisperConfirmation(enabled: Boolean) {
+        getPreferences(MODE_PRIVATE).edit().putBoolean(WHISPER_CONFIRMATION_KEY, enabled).apply()
+        updateState { copy(whisperConfirmationEnabled = enabled) }
+        restartActiveRecognition()
+    }
+
+    private fun restartActiveRecognition() {
+        if (!uiState.isActive) return
+        cancelRecognition()
+        startListening(uiState.currentAnswerRecognitionLanguage)
+    }
+
+    private fun importWhisperModel(uri: Uri) {
+        updateState { copy(whisperModelStatus = "Importing Whisper model...") }
+        val temporaryFile = File(filesDir, "$WHISPER_MODEL_FILE_NAME.tmp")
+        whisperExecutor.execute {
+            try {
+                val displayName = contentResolver.query(
+                    uri,
+                    arrayOf(OpenableColumns.DISPLAY_NAME),
+                    null,
+                    null,
+                    null,
+                )?.use { cursor ->
+                    if (cursor.moveToFirst()) {
+                        cursor.getString(cursor.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME))
+                    } else {
+                        null
+                    }
+                } ?: "whisper-model.bin"
+                require(displayName.endsWith(".bin", ignoreCase = true)) {
+                    "Choose a whisper.cpp .bin model file."
+                }
+
+                val modelFile = File(filesDir, WHISPER_MODEL_FILE_NAME)
+                contentResolver.openInputStream(uri)?.use { input ->
+                    temporaryFile.outputStream().use { output -> input.copyTo(output) }
+                } ?: error("Could not open the selected model file.")
+                check(temporaryFile.length() >= MINIMUM_WHISPER_MODEL_BYTES) {
+                    "The selected file is too small to be a Whisper model."
+                }
+                whisperEngine.close()
+                Files.move(
+                    temporaryFile.toPath(),
+                    modelFile.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+                getPreferences(MODE_PRIVATE).edit()
+                    .putString(WHISPER_MODEL_PATH_KEY, modelFile.absolutePath)
+                    .putString(WHISPER_MODEL_NAME_KEY, displayName)
+                    .apply()
+                mainHandler.post {
+                    updateState {
+                        copy(
+                            whisperModelName = displayName,
+                            whisperModelStatus = "Whisper model is ready.",
+                        )
+                    }
+                    restartActiveRecognition()
+                }
+            } catch (error: Exception) {
+                temporaryFile.delete()
+                mainHandler.post {
+                    updateState {
+                        copy(whisperModelStatus = "Could not import Whisper model: ${error.message ?: error.javaClass.simpleName}")
+                    }
+                }
+            }
+        }
     }
 
     private fun loadSavedSegmentedRecognition() {
@@ -1185,11 +1304,18 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 currentIndex = 0,
             )
         }
-        offlineRecognitionBlockReason(uiState.currentAnswerRecognitionLanguage)?.let { reason ->
-            updateState { copy(recognitionStatus = reason) }
-            return
+        if (uiState.whisperRecognitionEnabled) {
+            if (getWhisperModelPath() == null) {
+                updateState { copy(recognitionStatus = "Select a Whisper model in Settings before starting practice.") }
+                return
+            }
+        } else {
+            offlineRecognitionBlockReason(uiState.currentAnswerRecognitionLanguage)?.let { reason ->
+                updateState { copy(recognitionStatus = reason) }
+                return
+            }
+            if (!ensureSpeechRecognizer()) return
         }
-        if (!ensureSpeechRecognizer()) return
         updateState {
             copy(
                 currentIndex = 0,
@@ -1457,6 +1583,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
 
     private fun startListening(language: String) {
         if (!uiState.isActive) return
+        if (uiState.whisperRecognitionEnabled) {
+            startWhisperListening(language)
+            return
+        }
         offlineRecognitionBlockReason(language)?.let { reason ->
             updateState { copy(recognitionStatus = reason) }
             return
@@ -1525,6 +1655,91 @@ class MainActivity : androidx.activity.ComponentActivity() {
             }
         }
     }
+
+    private fun startWhisperListening(language: String) {
+        val modelPath = getWhisperModelPath()
+        if (modelPath == null) {
+            updateState { copy(recognitionStatus = "Select a Whisper model in Settings before speaking.") }
+            return
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            updateState { copy(recognitionStatus = "Microphone permission is not granted.") }
+            return
+        }
+
+        whisperAudioRecorder?.close()
+        val attemptId = ++whisperAttemptId
+        updateState { copy(recognitionStatus = "Listening for the translation with Whisper...") }
+        whisperAudioRecorder = WhisperAudioRecorder(
+            onRecorded = { audio ->
+                mainHandler.post {
+                    if (attemptId != whisperAttemptId || !uiState.isActive) return@post
+                    whisperAudioRecorder = null
+                    updateState { copy(recognitionStatus = "Whisper is transcribing the answer...") }
+                    val question = uiState.currentQuestion
+                    val confirmationEnabled = uiState.whisperConfirmationEnabled
+                    val initialPrompt = if (confirmationEnabled) whisperInitialPrompt(question) else ""
+                    whisperExecutor.execute {
+                        val transcription = try {
+                            whisperEngine.transcribe(
+                                modelPath = modelPath,
+                                audio = audio,
+                                language = Locale.forLanguageTag(language).language.ifBlank { "en" },
+                                initialPrompt = initialPrompt,
+                            )
+                        } catch (error: Exception) {
+                            mainHandler.post {
+                                if (attemptId != whisperAttemptId || !uiState.isActive) return@post
+                                pauseWhisperPractice("Whisper recognition failed: ${error.message}")
+                            }
+                            return@execute
+                        }
+                        mainHandler.post {
+                            if (attemptId != whisperAttemptId || !uiState.isActive) return@post
+                            if (transcription.isBlank()) {
+                                updateState { copy(recognitionStatus = "Whisper returned no speech. Listening again...") }
+                                startListening(uiState.currentAnswerRecognitionLanguage)
+                            } else if (confirmationEnabled) {
+                                checkAnswer(listOf(arrayListOf(transcription)))
+                            } else {
+                                handleRecognition(listOf(arrayListOf(transcription)))
+                            }
+                        }
+                    }
+                }
+            },
+            onError = { message ->
+                mainHandler.post {
+                    if (attemptId != whisperAttemptId || !uiState.isActive) return@post
+                    whisperAudioRecorder = null
+                    if (message.startsWith("No speech detected")) {
+                        updateState { copy(recognitionStatus = "No speech was recognized. Listening again...") }
+                        startListening(uiState.currentAnswerRecognitionLanguage)
+                    } else {
+                        pauseWhisperPractice(message)
+                    }
+                }
+            },
+        ).also { it.start() }
+    }
+
+    private fun pauseWhisperPractice(message: String) {
+        whisperAttemptId++
+        whisperAudioRecorder?.close()
+        whisperAudioRecorder = null
+        stopPracticeService()
+        updateState {
+            copy(
+                isActive = false,
+                isPaused = true,
+                recognitionStatus = message,
+            )
+        }
+    }
+
+    private fun getWhisperModelPath(): String? =
+        getPreferences(MODE_PRIVATE).getString(WHISPER_MODEL_PATH_KEY, null)
+            ?.takeIf { File(it).isFile }
 
     private fun createRecognitionListener(attemptId: Long) = object : RecognitionListener {
         private var speechStartedAtElapsedRealtime: Long? = null
@@ -2096,6 +2311,9 @@ class MainActivity : androidx.activity.ComponentActivity() {
         finishRecognitionSupportCheck()
         val hadActiveAttempt = activeRecognitionAttemptId != null
         recognitionAttemptId++
+        whisperAttemptId++
+        whisperAudioRecorder?.close()
+        whisperAudioRecorder = null
         activeRecognitionAttemptId = null
         if (hadActiveAttempt) speechRecognizer?.cancel()
     }
@@ -2303,6 +2521,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
         cancelRecognition()
         cancelSpeech()
         stopPracticeService()
+        whisperExecutor.execute { whisperEngine.close() }
+        whisperExecutor.shutdown()
         speechRecognizer?.destroy()
         speechRecognizer = null
         textToSpeech?.shutdown()
@@ -2325,6 +2545,12 @@ class MainActivity : androidx.activity.ComponentActivity() {
         private const val STUDY_RECOGNITION_LANGUAGE_KEY_PREFIX = "voicePractice.studyRecognitionLanguage"
         private const val STUDY_VOICE_KEY_PREFIX = "voicePractice.studyVoice"
         private const val OFFLINE_RECOGNITION_KEY = "voicePractice.offlineRecognition"
+        private const val WHISPER_RECOGNITION_KEY = "voicePractice.whisperRecognition"
+        private const val WHISPER_CONFIRMATION_KEY = "voicePractice.whisperConfirmation"
+        private const val WHISPER_MODEL_PATH_KEY = "voicePractice.whisperModelPath"
+        private const val WHISPER_MODEL_NAME_KEY = "voicePractice.whisperModelName"
+        private const val WHISPER_MODEL_FILE_NAME = "whisper-model.bin"
+        private const val MINIMUM_WHISPER_MODEL_BYTES = 1_000_000L
         private const val SEGMENTED_RECOGNITION_KEY = "voicePractice.segmentedRecognition"
         private const val RECOGNITION_COMPLETE_SILENCE_KEY = "voicePractice.recognitionCompleteSilenceHalfSeconds"
         private const val LEGACY_RECOGNITION_SILENCE_KEY = "voicePractice.answerCheckDelayHalfSeconds"
@@ -2348,6 +2574,9 @@ private fun VoicePracticeScreen(
     onChooseStudyVoice: (String, String) -> Unit,
     onChooseStudyRecognitionLanguage: (String, String) -> Unit,
     onOfflineRecognitionChange: (Boolean) -> Unit,
+    onWhisperRecognitionChange: (Boolean) -> Unit,
+    onWhisperConfirmationChange: (Boolean) -> Unit,
+    onChooseWhisperModel: () -> Unit,
     onSegmentedRecognitionChange: (Boolean) -> Unit,
     onRecognitionSilenceChange: (Int) -> Unit,
     onMistakeRepetitionsChange: (Int) -> Unit,
@@ -2369,6 +2598,13 @@ private fun VoicePracticeScreen(
     var historyDetailOpen by remember { mutableStateOf(false) }
     var dictionaryOpen by remember { mutableStateOf(false) }
     var commandsOpen by remember { mutableStateOf(false) }
+    var whisperLicenseOpen by remember { mutableStateOf(false) }
+    val context = LocalContext.current
+    val whisperLicense = remember(context) {
+        context.resources.openRawResource(R.raw.whisper_cpp_license)
+            .bufferedReader()
+            .use { it.readText() }
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -2555,6 +2791,57 @@ private fun VoicePracticeScreen(
                         fontSize = 11.sp,
                         lineHeight = 16.sp,
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Whisper recognition", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Use a local whisper.cpp model instead of Android speech recognition.",
+                                color = Muted,
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp,
+                            )
+                        }
+                        Switch(
+                            checked = state.whisperRecognitionEnabled,
+                            onCheckedChange = onWhisperRecognitionChange,
+                        )
+                    }
+                    TextButton(onClick = onChooseWhisperModel) {
+                        Text("Choose Whisper model (.bin)", color = GreenDark)
+                    }
+                    Text(
+                        "${state.whisperModelName} ${state.whisperModelStatus}",
+                        color = if (state.whisperModelStatus == "Whisper model is ready.") GreenDark else Coral,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                    )
+                    TextButton(onClick = { whisperLicenseOpen = true }) {
+                        Text("View whisper.cpp license", color = GreenDark)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Whisper confirmation mode", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Prompt Whisper with the accepted answer, then check its transcript with the existing answer matcher.",
+                                color = Muted,
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp,
+                            )
+                        }
+                        Switch(
+                            checked = state.whisperConfirmationEnabled,
+                            onCheckedChange = onWhisperConfirmationChange,
+                            enabled = state.whisperRecognitionEnabled,
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -2905,6 +3192,21 @@ private fun VoicePracticeScreen(
             },
             dismissButton = {
                 TextButton(onClick = { editorOpen = false }) { Text("Cancel") }
+            },
+        )
+    }
+    if (whisperLicenseOpen) {
+        AlertDialog(
+            onDismissRequest = { whisperLicenseOpen = false },
+            title = { Text("whisper.cpp MIT License") },
+            text = {
+                Text(
+                    whisperLicense,
+                    modifier = Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()),
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = { whisperLicenseOpen = false }) { Text("Close") }
             },
         )
     }
