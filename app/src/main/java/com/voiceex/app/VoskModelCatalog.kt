@@ -7,8 +7,12 @@ internal data class VoskModelOption(
     val title: String,
     val languageCode: String,
     val size: String,
-    val downloadUrl: String,
-)
+    val downloadUrl: String?,
+    val bundledAssetPath: String? = null,
+) {
+    val bundled: Boolean
+        get() = bundledAssetPath != null
+}
 
 internal object VoskModelCatalog {
     const val DEFAULT_MODEL_ID = "en-us-0.22-lgraph"
@@ -19,7 +23,8 @@ internal object VoskModelCatalog {
             title = "English US 0.22 · lgraph",
             languageCode = "EN",
             size = "128 МБ",
-            downloadUrl = "https://alphacephei.com/vosk/models/vosk-model-en-us-0.22-lgraph.zip",
+            downloadUrl = null,
+            bundledAssetPath = "vosk/vosk-model-en-us-0.22-lgraph",
         ),
         VoskModelOption(
             id = "small-en-us-0.15",

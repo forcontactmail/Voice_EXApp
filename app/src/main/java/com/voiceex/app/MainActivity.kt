@@ -205,7 +205,7 @@ private data class PracticeUiState(
     val voskConfirmationEnabled: Boolean = false,
     val selectedVoskModelId: String = VoskModelCatalog.DEFAULT_MODEL_ID,
     val installedVoskModelIds: Set<String> = emptySet(),
-    val voskModelStatus: String = "Модель Vosk будет скачана при первом включении.",
+    val voskModelStatus: String = "Модель Vosk включена в приложение.",
     val voskDownloadingModelId: String? = null,
     val voskDownloadProgress: Float? = null,
     val selectedWhisperModelId: String = WhisperModelCatalog.DEFAULT_MODEL_ID,
@@ -262,6 +262,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
     private val voskEngine = VoskEngine()
     private val voskExecutor = Executors.newSingleThreadExecutor()
     private val voskModelExecutor = Executors.newSingleThreadExecutor()
+    @Volatile
+    private var bundledVoskModelPreparing = false
     @Volatile
     private var voskAttemptId = android.os.SystemClock.elapsedRealtimeNanos()
     @Volatile
@@ -615,6 +617,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
             VOSK_SELECTED_MODEL_KEY,
             VoskModelCatalog.DEFAULT_MODEL_ID,
         )?.takeIf { VoskModelCatalog.find(it) != null } ?: VoskModelCatalog.DEFAULT_MODEL_ID
+        val selectedModel = VoskModelCatalog.find(selectedModelId)
         val voskEnabled = preferences.getBoolean(VOSK_RECOGNITION_KEY, false)
         if (voskEnabled) {
             preferences.edit()
@@ -629,10 +632,16 @@ class MainActivity : androidx.activity.ComponentActivity() {
             offlineRecognitionEnabled = if (voskEnabled) false else uiState.offlineRecognitionEnabled,
             selectedVoskModelId = selectedModelId,
             installedVoskModelIds = installedModels,
-            voskModelStatus = if (selectedModelId in installedModels) {
-                "${VoskModelCatalog.find(selectedModelId)?.title} загружена на устройство."
-            } else {
-                "Модель Vosk будет скачана при первом запуске режима."
+            voskModelStatus = when {
+                selectedModelId in installedModels ->
+                    "${selectedModel?.title} подготовлена."
+                selectedModel?.bundled == true && findBundledVoskAssetRoot(
+                    selectedModel.bundledAssetPath.orEmpty(),
+                ) != null ->
+                    "Модель Vosk включена в приложение и будет подготовлена при первом запуске."
+                selectedModel?.bundled == true ->
+                    "Не найдены файлы модели в app/src/main/assets/${selectedModel.bundledAssetPath}."
+                else -> "Модель Vosk будет скачана при первом запуске режима."
             },
         )
     }
@@ -672,8 +681,13 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 offlineRecognitionEnabled = if (enabled) false else offlineRecognitionEnabled,
             )
         }
-        if (enabled && uiState.selectedVoskModelId !in uiState.installedVoskModelIds) {
-            downloadVoskModel(uiState.selectedVoskModelId)
+        if (enabled) {
+            val model = VoskModelCatalog.find(uiState.selectedVoskModelId)
+            if (model?.bundled == true) {
+                prepareBundledVoskModel(model)
+            } else if (model != null && !VoskModelInstaller.isInstalled(voskModelFile(model))) {
+                downloadVoskModel(model.id)
+            }
         }
         restartActiveRecognition()
     }
@@ -687,13 +701,127 @@ class MainActivity : androidx.activity.ComponentActivity() {
     private fun voskModelFile(model: VoskModelOption): File =
         File(File(filesDir, VOSK_MODELS_DIRECTORY), model.id)
 
+    private fun findBundledVoskAssetRoot(assetPath: String): String? {
+        val entries = assets.list(assetPath).orEmpty()
+        if ("am" in entries && "final.mdl" in assets.list("$assetPath/am").orEmpty()) {
+            return assetPath
+        }
+        for (entry in entries) {
+            val childPath = "$assetPath/$entry"
+            if (assets.list(childPath).orEmpty().isNotEmpty()) {
+                findBundledVoskAssetRoot(childPath)?.let { return it }
+            }
+        }
+        return null
+    }
+
+    private fun copyBundledVoskAssets(assetPath: String, destination: File) {
+        val entries = assets.list(assetPath).orEmpty()
+        if (entries.isEmpty()) {
+            assets.open(assetPath).use { input ->
+                destination.parentFile?.mkdirs()
+                destination.outputStream().buffered().use { output -> input.copyTo(output) }
+            }
+            return
+        }
+        check(destination.exists() || destination.mkdirs()) {
+            "Не удалось создать каталог модели Vosk."
+        }
+        entries.forEach { entry ->
+            copyBundledVoskAssets("$assetPath/$entry", File(destination, entry))
+        }
+    }
+
+    private fun prepareBundledVoskModel(model: VoskModelOption) {
+        val assetRoot = model.bundledAssetPath ?: return
+        val target = voskModelFile(model)
+        if (VoskModelInstaller.isInstalled(target) || bundledVoskModelPreparing) return
+
+        bundledVoskModelPreparing = true
+        updateState {
+            copy(
+                voskDownloadingModelId = model.id,
+                voskDownloadProgress = null,
+                voskModelStatus = "Подготовка встроенной модели Vosk...",
+            )
+        }
+        voskModelExecutor.execute {
+            val temporary = File(target.parentFile, "${model.id}.bundled.tmp")
+            try {
+                val bundledRoot = findBundledVoskAssetRoot(assetRoot)
+                    ?: error("Встроенная модель Vosk не найдена в app/src/main/assets/$assetRoot.")
+                temporary.deleteRecursively()
+                copyBundledVoskAssets(bundledRoot, temporary)
+                check(VoskModelInstaller.isInstalled(temporary)) {
+                    "Встроенная модель Vosk не содержит am/final.mdl."
+                }
+                if (target.exists()) check(target.deleteRecursively()) {
+                    "Не удалось заменить каталог модели Vosk."
+                }
+                check(temporary.renameTo(target)) {
+                    "Не удалось скопировать встроенную модель Vosk в хранилище приложения."
+                }
+                mainHandler.post {
+                    bundledVoskModelPreparing = false
+                    updateState {
+                        copy(
+                            installedVoskModelIds = installedVoskModelIds + model.id,
+                            voskModelStatus = "${model.title} встроена в APK и готова.",
+                            voskDownloadingModelId = null,
+                            voskDownloadProgress = null,
+                        )
+                    }
+                    if (uiState.isActive && uiState.voskRecognitionEnabled &&
+                        uiState.selectedVoskModelId == model.id
+                    ) {
+                        startListening(uiState.currentAnswerRecognitionLanguage)
+                    }
+                }
+            } catch (error: Exception) {
+                temporary.deleteRecursively()
+                mainHandler.post {
+                    bundledVoskModelPreparing = false
+                    updateState {
+                        copy(
+                            voskModelStatus = "Не удалось подготовить встроенную модель Vosk: " +
+                                (error.message ?: error.javaClass.simpleName),
+                            voskDownloadingModelId = null,
+                            voskDownloadProgress = null,
+                        )
+                    }
+                    if (uiState.isActive && uiState.voskRecognitionEnabled) {
+                        pauseVoskPractice(
+                            "Не удалось подготовить встроенную модель Vosk: " +
+                                (error.message ?: error.javaClass.simpleName),
+                        )
+                    }
+                }
+            }
+        }
+    }
+
     private fun selectVoskModel(modelId: String) {
         val model = VoskModelCatalog.find(modelId) ?: return
+        getPreferences(MODE_PRIVATE).edit().putString(VOSK_SELECTED_MODEL_KEY, modelId).apply()
+        updateState {
+            copy(
+                selectedVoskModelId = modelId,
+                voskModelStatus = if (model.bundled) {
+                    "Модель включена в приложение."
+                } else {
+                    "${model.title} выбрана."
+                },
+            )
+        }
+        if (model.bundled) {
+            prepareBundledVoskModel(model)
+            restartActiveRecognition()
+            return
+        }
         if (!VoskModelInstaller.isInstalled(voskModelFile(model))) {
             downloadVoskModel(modelId)
             return
         }
-        getPreferences(MODE_PRIVATE).edit().putString(VOSK_SELECTED_MODEL_KEY, modelId).apply()
         updateState {
             copy(
                 selectedVoskModelId = modelId,
@@ -706,6 +834,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
 
     private fun downloadVoskModel(modelId: String) {
         val model = VoskModelCatalog.find(modelId) ?: return
+        if (model.bundled) {
+            prepareBundledVoskModel(model)
+            return
+        }
         if (uiState.voskDownloadingModelId != null) return
         if (VoskModelInstaller.isInstalled(voskModelFile(model))) {
             getPreferences(MODE_PRIVATE).edit().putString(VOSK_SELECTED_MODEL_KEY, modelId).apply()
@@ -3601,7 +3733,11 @@ private fun VoicePracticeScreen(
                             Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                 Text(
                                     "${model.title} · ${model.size}" +
-                                        if (model.id == VoskModelCatalog.DEFAULT_MODEL_ID) " · по умолчанию" else "",
+                                        when {
+                                            model.bundled -> " · встроена в APK"
+                                            model.id == VoskModelCatalog.DEFAULT_MODEL_ID -> " · по умолчанию"
+                                            else -> ""
+                                        },
                                     color = Ink,
                                     fontSize = 12.sp,
                                     fontWeight = FontWeight.SemiBold,
@@ -3613,7 +3749,8 @@ private fun VoicePracticeScreen(
                                 )
                             }
                             when {
-                                selected && installed -> Text("Выбрана", color = GreenDark, fontSize = 11.sp)
+                                selected && (installed || model.bundled) ->
+                                    Text("Выбрана", color = GreenDark, fontSize = 11.sp)
                                 installed -> TextButton(onClick = { onSelectVoskModel(model.id) }) {
                                     Text("Выбрать", color = GreenDark)
                                 }

@@ -11,6 +11,9 @@ internal class VoskModelInstaller(
     private val onProgress: (Float?) -> Unit,
 ) {
     fun install(model: VoskModelOption) {
+        val downloadUrl = requireNotNull(model.downloadUrl) {
+            "The bundled Vosk model cannot be downloaded."
+        }
         modelsDirectory.mkdirs()
         val target = File(modelsDirectory, model.id)
         if (isInstalled(target)) return
@@ -21,7 +24,7 @@ internal class VoskModelInstaller(
         try {
             archive.delete()
             staging.deleteRecursively()
-            connection = URL(model.downloadUrl).openConnection() as HttpURLConnection
+            connection = URL(downloadUrl).openConnection() as HttpURLConnection
             connection.connectTimeout = 20_000
             connection.readTimeout = 60_000
             connection.instanceFollowRedirects = true

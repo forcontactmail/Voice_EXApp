@@ -15,7 +15,10 @@ class VoskModelCatalogTest {
 
         assertEquals("en-us-0.22-lgraph", model?.id)
         assertEquals("EN", model?.languageCode)
-        assertTrue(model?.downloadUrl?.endsWith("vosk-model-en-us-0.22-lgraph.zip") == true)
+        assertTrue(model?.bundled == true)
+        assertEquals("vosk/vosk-model-en-us-0.22-lgraph", model?.bundledAssetPath)
+        assertNull(model?.downloadUrl)
+        assertTrue(VoskModelCatalog.models.filterNot { it.bundled }.all { it.downloadUrl != null })
     }
 
     @Test
