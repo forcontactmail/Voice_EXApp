@@ -114,6 +114,7 @@ private val Coral = Color(0xFFC85C47)
 private val Line = Color(0xFFDCE3DC)
 private const val DEFAULT_RECOGNITION_LANGUAGE = "en-US"
 private const val DEFAULT_PRIMARY_RECOGNITION_LANGUAGE = "ru-RU"
+private const val WHISPER_DIAGNOSTICS_TAG = "VoiceExWhisperDiag"
 private const val MAX_RECOGNITION_COMPLETE_SILENCE_HALF_SECONDS = 20
 private const val RECOGNITION_COMPLETE_SILENCE_STEP_MILLIS = 500L
 private const val DEFAULT_RECOGNITION_COMPLETE_SILENCE_HALF_SECONDS = 10
@@ -1865,6 +1866,11 @@ class MainActivity : androidx.activity.ComponentActivity() {
         whisperAudioRecorder?.close()
         val attemptId = ++whisperAttemptId
         val modelAlreadyLoaded = whisperEngine.isModelLoaded(modelPath)
+        val modelId = uiState.selectedWhisperModelId
+        Log.d(
+            WHISPER_DIAGNOSTICS_TAG,
+            "attempt=$attemptId model=$modelId phase=start modelLoaded=$modelAlreadyLoaded",
+        )
         if (modelAlreadyLoaded) {
             startWhisperRecording(language, modelPath, attemptId)
             return
@@ -1873,15 +1879,26 @@ class MainActivity : androidx.activity.ComponentActivity() {
             copy(recognitionStatus = "Loading the Whisper model...")
         }
         whisperExecutor.execute {
+            val loadStartedAt = android.os.SystemClock.elapsedRealtime()
+            Log.d(WHISPER_DIAGNOSTICS_TAG, "attempt=$attemptId phase=model_load_start model=$modelId")
             try {
                 whisperEngine.loadModel(modelPath)
             } catch (error: Exception) {
+                Log.e(
+                    WHISPER_DIAGNOSTICS_TAG,
+                    "attempt=$attemptId phase=model_load_failed durationMs=${android.os.SystemClock.elapsedRealtime() - loadStartedAt}",
+                    error,
+                )
                 mainHandler.post {
                     if (attemptId != whisperAttemptId || !uiState.isActive) return@post
                     pauseWhisperPractice("Whisper model loading failed: ${error.message}")
                 }
                 return@execute
             }
+            Log.d(
+                WHISPER_DIAGNOSTICS_TAG,
+                "attempt=$attemptId phase=model_load_complete durationMs=${android.os.SystemClock.elapsedRealtime() - loadStartedAt}",
+            )
             mainHandler.post {
                 if (attemptId != whisperAttemptId || !uiState.isActive) return@post
                 startWhisperRecording(language, modelPath, attemptId)
@@ -1890,12 +1907,21 @@ class MainActivity : androidx.activity.ComponentActivity() {
     }
 
     private fun startWhisperRecording(language: String, modelPath: String, attemptId: Long) {
+        val modelId = uiState.selectedWhisperModelId
+        val recordingStartedAt = android.os.SystemClock.elapsedRealtime()
+        Log.d(WHISPER_DIAGNOSTICS_TAG, "attempt=$attemptId model=$modelId phase=recording_start")
         updateState { copy(recognitionStatus = "Listening for the translation with Whisper...") }
         whisperAudioRecorder = WhisperAudioRecorder(
             endOfSpeechSilenceMillis = recognitionCompleteSilenceMillis(
                 uiState.recognitionCompleteSilenceHalfSeconds,
             ),
             onRecorded = { audio ->
+                val recordingDurationMs = android.os.SystemClock.elapsedRealtime() - recordingStartedAt
+                val audioDurationMs = audio.size * 1_000L / 16_000L
+                Log.d(
+                    WHISPER_DIAGNOSTICS_TAG,
+                    "attempt=$attemptId phase=recording_complete recordingMs=$recordingDurationMs audioMs=$audioDurationMs",
+                )
                 mainHandler.post {
                     if (attemptId != whisperAttemptId || !uiState.isActive) return@post
                     whisperAudioRecorder = null
@@ -1904,7 +1930,14 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     val confirmationEnabled = uiState.whisperConfirmationEnabled
                     val initialPrompt = if (confirmationEnabled) whisperInitialPrompt(question) else ""
                     startWhisperProgressTicker(attemptId)
+                    val transcriptionQueuedAt = android.os.SystemClock.elapsedRealtime()
                     whisperExecutor.execute {
+                        val workerStartedAt = android.os.SystemClock.elapsedRealtime()
+                        Log.d(
+                            WHISPER_DIAGNOSTICS_TAG,
+                            "attempt=$attemptId phase=transcription_start queueMs=${workerStartedAt - transcriptionQueuedAt}",
+                        )
+                        val transcriptionStartedAt = workerStartedAt
                         val transcription = try {
                             whisperEngine.transcribe(
                                 attemptId = attemptId,
@@ -1917,6 +1950,11 @@ class MainActivity : androidx.activity.ComponentActivity() {
                                 },
                             )
                         } catch (error: Exception) {
+                            Log.e(
+                                WHISPER_DIAGNOSTICS_TAG,
+                                "attempt=$attemptId phase=transcription_failed durationMs=${android.os.SystemClock.elapsedRealtime() - transcriptionStartedAt}",
+                                error,
+                            )
                             mainHandler.post {
                                 if (attemptId != whisperAttemptId || !uiState.isActive) return@post
                                 stopWhisperProgressTicker()
@@ -1924,6 +1962,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
                             }
                             return@execute
                         }
+                        Log.d(
+                            WHISPER_DIAGNOSTICS_TAG,
+                            "attempt=$attemptId phase=transcription_complete durationMs=${android.os.SystemClock.elapsedRealtime() - transcriptionStartedAt} resultChars=${transcription.length}",
+                        )
                         mainHandler.post {
                             if (attemptId != whisperAttemptId || !uiState.isActive) return@post
                             stopWhisperProgressTicker()
