@@ -107,6 +107,7 @@ Java_com_voiceex_app_WhisperEngine_nativeTranscribe(
     jfloatArray audioData,
     jstring language,
     jstring initialPrompt,
+    jint audioContextTokens,
     jobject progressListener
 ) {
     auto *context = reinterpret_cast<whisper_context *>(contextPtr);
@@ -169,6 +170,10 @@ Java_com_voiceex_app_WhisperEngine_nativeTranscribe(
     params.no_context = true;
     params.single_segment = false;
     params.n_threads = std::max(1, std::min(4, static_cast<int>(std::thread::hardware_concurrency())));
+    params.audio_ctx = std::min(
+        std::max(1, static_cast<int>(audioContextTokens)),
+        whisper_model_n_audio_ctx(context)
+    );
     params.progress_callback = reportProgress;
     params.progress_callback_user_data = &callbackData;
     params.abort_callback = shouldAbort;

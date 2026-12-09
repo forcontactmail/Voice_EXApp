@@ -1,6 +1,10 @@
 cmake_minimum_required(VERSION 3.22.1)
 project(voice_ex_whisper LANGUAGES C CXX)
 
+if(ANDROID AND CMAKE_ANDROID_ARCH_ABI STREQUAL "arm64-v8a")
+    add_link_options(-Wl,-z,max-page-size=16384)
+endif()
+
 include(FetchContent)
 
 set(WHISPER_BUILD_TESTS OFF CACHE BOOL "" FORCE)
