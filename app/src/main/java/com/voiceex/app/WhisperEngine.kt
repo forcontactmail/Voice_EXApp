@@ -2,6 +2,10 @@ package com.voiceex.app
 
 import java.io.Closeable
 
+private const val WHISPER_SAMPLES_PER_AUDIO_TOKEN = 320
+private const val WHISPER_TAIL_PADDING_TOKENS = 50
+private const val WHISPER_MAX_AUDIO_CONTEXT_TOKENS = 1_500
+
 internal fun interface WhisperProgressListener {
     fun onProgress(progress: Int)
 }
@@ -37,6 +41,7 @@ internal class WhisperEngine : Closeable {
                 audio,
                 language,
                 initialPrompt,
+                whisperAudioContextTokens(audio.size),
                 WhisperProgressListener(onProgress),
             ),
         ).trim()
@@ -63,6 +68,7 @@ internal class WhisperEngine : Closeable {
         audio: FloatArray,
         language: String,
         initialPrompt: String,
+        audioContextTokens: Int,
         progressListener: WhisperProgressListener,
     ): String?
 
@@ -80,3 +86,13 @@ internal class WhisperEngine : Closeable {
 
 internal fun whisperInitialPrompt(phrase: Phrase?): String =
     phrase?.acceptedTranslations?.joinToString(", ").orEmpty()
+
+internal fun whisperAudioContextTokens(audioSampleCount: Int): Int {
+    require(audioSampleCount > 0) { "No audio was recorded." }
+    val audioTokens =
+        (audioSampleCount.toLong() + WHISPER_SAMPLES_PER_AUDIO_TOKEN - 1) /
+            WHISPER_SAMPLES_PER_AUDIO_TOKEN
+    return (audioTokens + WHISPER_TAIL_PADDING_TOKENS)
+        .coerceAtMost(WHISPER_MAX_AUDIO_CONTEXT_TOKENS.toLong())
+        .toInt()
+}

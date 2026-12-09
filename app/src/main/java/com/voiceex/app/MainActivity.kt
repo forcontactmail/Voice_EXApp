@@ -249,7 +249,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
     private var whisperAttemptId = android.os.SystemClock.elapsedRealtimeNanos()
     private var bundledWhisperModelPreparing = false
     private var whisperProgressTicker: Runnable? = null
-    private var latestWhisperProgress: Int? = null
+    @Volatile
+    private var whisperInferenceStarted = false
     private var textToSpeechReady = false
     private var textToSpeechInitializationFailed = false
     private var pendingSpeech: PendingSpeech? = null
@@ -1885,14 +1886,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
                                 audio = audio,
                                 language = Locale.forLanguageTag(language).language.ifBlank { "en" },
                                 initialPrompt = initialPrompt,
-                                onProgress = { progress ->
-                                    mainHandler.post {
-                                        if (attemptId != whisperAttemptId || !uiState.isActive) return@post
-                                        latestWhisperProgress = progress
-                                        updateState {
-                                            copy(recognitionStatus = "Whisper transcription progress: $progress%")
-                                        }
-                                    }
+                                onProgress = {
+                                    whisperInferenceStarted = true
                                 },
                             )
                         } catch (error: Exception) {
@@ -1949,7 +1944,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
 
     private fun startWhisperProgressTicker(attemptId: Long) {
         stopWhisperProgressTicker()
-        latestWhisperProgress = null
+        whisperInferenceStarted = false
         val startedAt = android.os.SystemClock.elapsedRealtime()
         val ticker = object : Runnable {
             override fun run() {
@@ -1959,11 +1954,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 }
                 val elapsedSeconds =
                     (android.os.SystemClock.elapsedRealtime() - startedAt) / 1_000
-                val progress = latestWhisperProgress
-                val status = if (progress == null) {
+                val status = if (!whisperInferenceStarted) {
                     "Whisper is loading the model and preparing transcription (${elapsedSeconds}s)..."
                 } else {
-                    "Whisper is transcribing: $progress% (${elapsedSeconds}s)..."
+                    "Whisper is processing audio (${elapsedSeconds}s)..."
                 }
                 updateState { copy(recognitionStatus = status) }
                 mainHandler.postDelayed(this, WHISPER_PROGRESS_UPDATE_INTERVAL_MILLIS)
@@ -1976,7 +1970,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
     private fun stopWhisperProgressTicker() {
         whisperProgressTicker?.let(mainHandler::removeCallbacks)
         whisperProgressTicker = null
-        latestWhisperProgress = null
+        whisperInferenceStarted = false
     }
 
     private fun cancelActiveWhisperAttempt() {
