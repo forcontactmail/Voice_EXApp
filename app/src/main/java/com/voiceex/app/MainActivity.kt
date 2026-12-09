@@ -104,6 +104,12 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import android.speech.RecognitionPart
+import org.json.JSONObject
+import org.vosk.LibVosk
+import org.vosk.LogLevel as VoskLogLevel
+import org.vosk.Recognizer
+import org.vosk.android.RecognitionListener as VoskRecognitionListener
+import org.vosk.android.SpeechService
 
 private val Paper = Color(0xFFF4F6F1)
 private val Ink = Color(0xFF1C2926)
@@ -115,6 +121,7 @@ private val Line = Color(0xFFDCE3DC)
 private const val DEFAULT_RECOGNITION_LANGUAGE = "en-US"
 private const val DEFAULT_PRIMARY_RECOGNITION_LANGUAGE = "ru-RU"
 private const val WHISPER_DIAGNOSTICS_TAG = "VoiceExWhisperDiag"
+private const val VOSK_DIAGNOSTICS_TAG = "VoiceExVoskDiag"
 private const val MAX_RECOGNITION_COMPLETE_SILENCE_HALF_SECONDS = 20
 private const val RECOGNITION_COMPLETE_SILENCE_STEP_MILLIS = 500L
 private const val DEFAULT_RECOGNITION_COMPLETE_SILENCE_HALF_SECONDS = 10
@@ -194,6 +201,13 @@ private data class PracticeUiState(
     val offlineRecognitionStatus: String = "Checking on-device recognition...",
     val whisperRecognitionEnabled: Boolean = false,
     val whisperConfirmationEnabled: Boolean = false,
+    val voskRecognitionEnabled: Boolean = false,
+    val voskConfirmationEnabled: Boolean = false,
+    val selectedVoskModelId: String = VoskModelCatalog.DEFAULT_MODEL_ID,
+    val installedVoskModelIds: Set<String> = emptySet(),
+    val voskModelStatus: String = "Модель Vosk будет скачана при первом включении.",
+    val voskDownloadingModelId: String? = null,
+    val voskDownloadProgress: Float? = null,
     val selectedWhisperModelId: String = WhisperModelCatalog.DEFAULT_MODEL_ID,
     val installedWhisperModelIds: Set<String> = setOf(WhisperModelCatalog.DEFAULT_MODEL_ID),
     val whisperModelName: String = "Base · мультиязычная",
@@ -245,6 +259,15 @@ class MainActivity : androidx.activity.ComponentActivity() {
     private val whisperEngine = WhisperEngine()
     private val whisperExecutor = Executors.newSingleThreadExecutor()
     private val whisperModelExecutor = Executors.newSingleThreadExecutor()
+    private val voskEngine = VoskEngine()
+    private val voskExecutor = Executors.newSingleThreadExecutor()
+    private val voskModelExecutor = Executors.newSingleThreadExecutor()
+    @Volatile
+    private var voskAttemptId = android.os.SystemClock.elapsedRealtimeNanos()
+    @Volatile
+    private var voskSpeechService: SpeechService? = null
+    @Volatile
+    private var voskRecognizer: Recognizer? = null
     private var whisperAudioRecorder: WhisperAudioRecorder? = null
     @Volatile
     private var whisperAttemptId = android.os.SystemClock.elapsedRealtimeNanos()
@@ -323,8 +346,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
         loadSavedRecognitionLanguage()
         loadSavedOfflineRecognition()
         loadSavedWhisperSettings()
+        loadSavedVoskSettings()
         loadSavedSegmentedRecognition()
         loadSavedRecognitionCompleteSilence()
+        LibVosk.setLogLevel(VoskLogLevel.WARNINGS)
         setContent {
             MaterialTheme(colorScheme = lightColorScheme(
                 primary = Green,
@@ -361,6 +386,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
                             onSelectWhisperModel = ::selectWhisperModel,
                             onDownloadWhisperModel = ::downloadWhisperModel,
                             onImportWhisperModel = { whisperModelPicker.launch(arrayOf("*/*")) },
+                            onVoskRecognitionChange = ::saveVoskRecognition,
+                            onVoskConfirmationChange = ::saveVoskConfirmation,
+                            onSelectVoskModel = ::selectVoskModel,
+                            onDownloadVoskModel = ::downloadVoskModel,
                             onSegmentedRecognitionChange = ::saveSegmentedRecognition,
                             onRecognitionSilenceChange = ::saveRecognitionCompleteSilence,
                             onMistakeRepetitionsChange = ::saveMistakeRepetitions,
@@ -576,9 +605,51 @@ class MainActivity : androidx.activity.ComponentActivity() {
         )
     }
 
+    private fun loadSavedVoskSettings() {
+        val preferences = getPreferences(MODE_PRIVATE)
+        val installedModels = VoskModelCatalog.models
+            .filter { VoskModelInstaller.isInstalled(voskModelFile(it)) }
+            .map { it.id }
+            .toSet()
+        val selectedModelId = preferences.getString(
+            VOSK_SELECTED_MODEL_KEY,
+            VoskModelCatalog.DEFAULT_MODEL_ID,
+        )?.takeIf { VoskModelCatalog.find(it) != null } ?: VoskModelCatalog.DEFAULT_MODEL_ID
+        val voskEnabled = preferences.getBoolean(VOSK_RECOGNITION_KEY, false)
+        if (voskEnabled) {
+            preferences.edit()
+                .putBoolean(WHISPER_RECOGNITION_KEY, false)
+                .putBoolean(OFFLINE_RECOGNITION_KEY, false)
+                .apply()
+        }
+        uiState = uiState.copy(
+            voskRecognitionEnabled = voskEnabled,
+            voskConfirmationEnabled = preferences.getBoolean(VOSK_CONFIRMATION_KEY, false),
+            whisperRecognitionEnabled = if (voskEnabled) false else uiState.whisperRecognitionEnabled,
+            offlineRecognitionEnabled = if (voskEnabled) false else uiState.offlineRecognitionEnabled,
+            selectedVoskModelId = selectedModelId,
+            installedVoskModelIds = installedModels,
+            voskModelStatus = if (selectedModelId in installedModels) {
+                "${VoskModelCatalog.find(selectedModelId)?.title} загружена на устройство."
+            } else {
+                "Модель Vosk будет скачана при первом запуске режима."
+            },
+        )
+    }
+
     private fun saveWhisperRecognition(enabled: Boolean) {
-        getPreferences(MODE_PRIVATE).edit().putBoolean(WHISPER_RECOGNITION_KEY, enabled).apply()
-        updateState { copy(whisperRecognitionEnabled = enabled) }
+        getPreferences(MODE_PRIVATE).edit()
+            .putBoolean(WHISPER_RECOGNITION_KEY, enabled)
+            .putBoolean(VOSK_RECOGNITION_KEY, if (enabled) false else uiState.voskRecognitionEnabled)
+            .putBoolean(OFFLINE_RECOGNITION_KEY, if (enabled) false else uiState.offlineRecognitionEnabled)
+            .apply()
+        updateState {
+            copy(
+                whisperRecognitionEnabled = enabled,
+                voskRecognitionEnabled = if (enabled) false else voskRecognitionEnabled,
+                offlineRecognitionEnabled = if (enabled) false else offlineRecognitionEnabled,
+            )
+        }
         restartActiveRecognition()
     }
 
@@ -586,6 +657,127 @@ class MainActivity : androidx.activity.ComponentActivity() {
         getPreferences(MODE_PRIVATE).edit().putBoolean(WHISPER_CONFIRMATION_KEY, enabled).apply()
         updateState { copy(whisperConfirmationEnabled = enabled) }
         restartActiveRecognition()
+    }
+
+    private fun saveVoskRecognition(enabled: Boolean) {
+        getPreferences(MODE_PRIVATE).edit()
+            .putBoolean(VOSK_RECOGNITION_KEY, enabled)
+            .putBoolean(WHISPER_RECOGNITION_KEY, if (enabled) false else uiState.whisperRecognitionEnabled)
+            .putBoolean(OFFLINE_RECOGNITION_KEY, if (enabled) false else uiState.offlineRecognitionEnabled)
+            .apply()
+        updateState {
+            copy(
+                voskRecognitionEnabled = enabled,
+                whisperRecognitionEnabled = if (enabled) false else whisperRecognitionEnabled,
+                offlineRecognitionEnabled = if (enabled) false else offlineRecognitionEnabled,
+            )
+        }
+        if (enabled && uiState.selectedVoskModelId !in uiState.installedVoskModelIds) {
+            downloadVoskModel(uiState.selectedVoskModelId)
+        }
+        restartActiveRecognition()
+    }
+
+    private fun saveVoskConfirmation(enabled: Boolean) {
+        getPreferences(MODE_PRIVATE).edit().putBoolean(VOSK_CONFIRMATION_KEY, enabled).apply()
+        updateState { copy(voskConfirmationEnabled = enabled) }
+        restartActiveRecognition()
+    }
+
+    private fun voskModelFile(model: VoskModelOption): File =
+        File(File(filesDir, VOSK_MODELS_DIRECTORY), model.id)
+
+    private fun selectVoskModel(modelId: String) {
+        val model = VoskModelCatalog.find(modelId) ?: return
+        if (!VoskModelInstaller.isInstalled(voskModelFile(model))) {
+            downloadVoskModel(modelId)
+            return
+        }
+        getPreferences(MODE_PRIVATE).edit().putString(VOSK_SELECTED_MODEL_KEY, modelId).apply()
+        updateState {
+            copy(
+                selectedVoskModelId = modelId,
+                installedVoskModelIds = installedVoskModelIds + modelId,
+                voskModelStatus = "${model.title} выбрана.",
+            )
+        }
+        restartActiveRecognition()
+    }
+
+    private fun downloadVoskModel(modelId: String) {
+        val model = VoskModelCatalog.find(modelId) ?: return
+        if (uiState.voskDownloadingModelId != null) return
+        if (VoskModelInstaller.isInstalled(voskModelFile(model))) {
+            getPreferences(MODE_PRIVATE).edit().putString(VOSK_SELECTED_MODEL_KEY, modelId).apply()
+            updateState {
+                copy(
+                    selectedVoskModelId = modelId,
+                    installedVoskModelIds = installedVoskModelIds + modelId,
+                    voskModelStatus = "${model.title} загружена и выбрана.",
+                )
+            }
+            return
+        }
+
+        updateState {
+            copy(
+                voskDownloadingModelId = modelId,
+                voskDownloadProgress = null,
+                voskModelStatus = "Скачивание ${model.title} (${model.size})...",
+            )
+        }
+        voskModelExecutor.execute {
+            try {
+                VoskModelInstaller(
+                    modelsDirectory = File(filesDir, VOSK_MODELS_DIRECTORY),
+                    onProgress = { progress ->
+                        mainHandler.post {
+                            if (uiState.voskDownloadingModelId == modelId) {
+                                updateState {
+                                    copy(
+                                        voskDownloadProgress = progress,
+                                        voskModelStatus = progress?.let {
+                                            "Скачивается ${model.title}: ${(it * 100).roundToInt()}%"
+                                        } ?: "Распаковка ${model.title}...",
+                                    )
+                                }
+                            }
+                        }
+                    },
+                ).install(model)
+                getPreferences(MODE_PRIVATE).edit()
+                    .putString(VOSK_SELECTED_MODEL_KEY, modelId)
+                    .apply()
+                mainHandler.post {
+                    updateState {
+                        copy(
+                            selectedVoskModelId = modelId,
+                            installedVoskModelIds = installedVoskModelIds + modelId,
+                            voskModelStatus = "${model.title} скачана и выбрана.",
+                            voskDownloadingModelId = null,
+                            voskDownloadProgress = null,
+                        )
+                    }
+                    if (uiState.isActive && uiState.voskRecognitionEnabled) {
+                        startListening(uiState.currentAnswerRecognitionLanguage)
+                    }
+                }
+            } catch (error: Exception) {
+                mainHandler.post {
+                    updateState {
+                        copy(
+                            voskModelStatus = "Не удалось скачать или установить Vosk: " +
+                                (error.message ?: error.javaClass.simpleName),
+                            voskDownloadingModelId = null,
+                            voskDownloadProgress = null,
+                        )
+                    }
+                    if (uiState.isActive && uiState.voskRecognitionEnabled) {
+                        pauseVoskPractice("Не удалось скачать или установить модель Vosk.")
+                    }
+                }
+            }
+        }
     }
 
     private fun restartActiveRecognition() {
@@ -855,11 +1047,17 @@ class MainActivity : androidx.activity.ComponentActivity() {
     }
 
     private fun saveOfflineRecognition(enabled: Boolean) {
-        getPreferences(MODE_PRIVATE).edit().putBoolean(OFFLINE_RECOGNITION_KEY, enabled).apply()
+        getPreferences(MODE_PRIVATE).edit()
+            .putBoolean(OFFLINE_RECOGNITION_KEY, enabled)
+            .putBoolean(WHISPER_RECOGNITION_KEY, if (enabled) false else uiState.whisperRecognitionEnabled)
+            .putBoolean(VOSK_RECOGNITION_KEY, if (enabled) false else uiState.voskRecognitionEnabled)
+            .apply()
         if (uiState.isActive) stopPractice()
         updateState {
             copy(
                 offlineRecognitionEnabled = enabled,
+                whisperRecognitionEnabled = if (enabled) false else whisperRecognitionEnabled,
+                voskRecognitionEnabled = if (enabled) false else voskRecognitionEnabled,
                 installedOnDeviceLanguages = if (enabled) emptySet() else installedOnDeviceLanguages,
                 recognitionSupportChecked = if (enabled) false else recognitionSupportChecked,
                 recognitionSupportCheckFailed = false,
@@ -1491,7 +1689,22 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 currentIndex = 0,
             )
         }
-        if (uiState.whisperRecognitionEnabled) {
+        if (uiState.voskRecognitionEnabled) {
+            if (!VoskModelCatalog.supportsLanguage(
+                    uiState.selectedVoskModelId,
+                    uiState.currentAnswerRecognitionLanguage,
+                )
+            ) {
+                updateState {
+                    copy(
+                        recognitionStatus = "Выбранная модель Vosk не поддерживает " +
+                            uiState.currentAnswerRecognitionLanguage +
+                            ". Выберите модель для языка ответа в настройках.",
+                    )
+                }
+                return
+            }
+        } else if (uiState.whisperRecognitionEnabled) {
             if (!canUseSelectedWhisperModel()) {
                 updateState {
                     copy(recognitionStatus = "Выбранная модель недоступна. Выберите или загрузите модель в настройках Whisper.")
@@ -1772,6 +1985,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
 
     private fun startListening(language: String) {
         if (!uiState.isActive) return
+        if (uiState.voskRecognitionEnabled) {
+            startVoskListening(language)
+            return
+        }
         if (uiState.whisperRecognitionEnabled) {
             startWhisperListening(language)
             return
@@ -1842,6 +2059,170 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     recognitionStatus = "Could not start speech recognition: ${error.message ?: "service error"}.",
                 )
             }
+        }
+    }
+
+    private fun startVoskListening(language: String) {
+        val model = VoskModelCatalog.find(uiState.selectedVoskModelId)
+        if (model == null) {
+            pauseVoskPractice("Выбранная модель Vosk недоступна.")
+            return
+        }
+        if (!VoskModelCatalog.supportsLanguage(model.id, language)) {
+            pauseVoskPractice("Модель ${model.title} не поддерживает язык ответа $language.")
+            return
+        }
+        val modelDirectory = voskModelFile(model)
+        if (!VoskModelInstaller.isInstalled(modelDirectory)) {
+            updateState { copy(recognitionStatus = "Скачивается модель Vosk ${model.title}...") }
+            downloadVoskModel(model.id)
+            return
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            updateState { copy(recognitionStatus = "Microphone permission is not granted.") }
+            return
+        }
+
+        val attemptId = ++voskAttemptId
+        releaseVoskRecognition()
+        val confirmationEnabled = uiState.voskConfirmationEnabled
+        val grammar = voskGrammar(
+            phrase = uiState.currentQuestion,
+            languageCode = Locale.forLanguageTag(language).language,
+            enabled = confirmationEnabled,
+            commandLanguageCode = uiState.studyLanguageCode,
+        )
+        updateState { copy(recognitionStatus = "Loading Vosk model ${model.title}...") }
+        voskExecutor.execute {
+            var recognizer: Recognizer? = null
+            var speechService: SpeechService? = null
+            try {
+                voskEngine.loadModel(modelDirectory.absolutePath)
+                if (attemptId != voskAttemptId) return@execute
+                recognizer = voskEngine.createRecognizer(grammar)
+                if (attemptId != voskAttemptId) {
+                    recognizer.close()
+                    return@execute
+                }
+                speechService = SpeechService(recognizer, VoskEngine.SAMPLE_RATE)
+                voskRecognizer = recognizer
+                voskSpeechService = speechService
+                val listener = createVoskRecognitionListener(attemptId, language, confirmationEnabled)
+                check(speechService.startListening(listener, MAX_VOSK_LISTENING_MILLIS)) {
+                    "Vosk microphone recognition is already running."
+                }
+                mainHandler.post {
+                    if (attemptId == voskAttemptId && uiState.isActive) {
+                        updateState {
+                            copy(recognitionStatus = "Listening with Vosk (${model.title})...")
+                        }
+                    }
+                }
+            } catch (error: Exception) {
+                speechService?.let {
+                    it.cancel()
+                    it.shutdown()
+                }
+                recognizer?.close()
+                if (voskSpeechService === speechService) voskSpeechService = null
+                if (voskRecognizer === recognizer) voskRecognizer = null
+                mainHandler.post {
+                    if (attemptId == voskAttemptId && uiState.isActive) {
+                        pauseVoskPractice(
+                            "Vosk recognition failed: ${error.message ?: error.javaClass.simpleName}",
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun createVoskRecognitionListener(
+        attemptId: Long,
+        language: String,
+        confirmationEnabled: Boolean,
+    ) = object : VoskRecognitionListener {
+        override fun onPartialResult(hypothesis: String?) = Unit
+
+        override fun onResult(hypothesis: String?) {
+            processVoskHypothesis(attemptId, hypothesis, language, confirmationEnabled)
+        }
+
+        override fun onFinalResult(hypothesis: String?) {
+            processVoskHypothesis(attemptId, hypothesis, language, confirmationEnabled)
+        }
+
+        override fun onError(exception: Exception?) {
+            mainHandler.post {
+                if (attemptId == voskAttemptId && uiState.isActive) {
+                    pauseVoskPractice(
+                        "Vosk microphone error: ${exception?.message ?: "unknown error"}",
+                    )
+                }
+            }
+        }
+
+        override fun onTimeout() {
+            mainHandler.post {
+                if (attemptId != voskAttemptId || !uiState.isActive) return@post
+                voskAttemptId++
+                releaseVoskRecognition()
+                updateState { copy(recognitionStatus = "No speech was recognized. Listening again with Vosk...") }
+                startVoskListening(language)
+            }
+        }
+    }
+
+    private fun processVoskHypothesis(
+        attemptId: Long,
+        hypothesis: String?,
+        language: String,
+        confirmationEnabled: Boolean,
+    ) {
+        if (attemptId != voskAttemptId || !uiState.isActive || hypothesis.isNullOrBlank()) return
+        val transcript = try {
+            JSONObject(hypothesis).optString("text").trim()
+        } catch (error: Exception) {
+            pauseVoskPractice("Could not read the Vosk result: ${error.message}")
+            return
+        }
+        if (transcript.isBlank()) return
+
+        voskAttemptId++
+        releaseVoskRecognition()
+        Log.d(
+            VOSK_DIAGNOSTICS_TAG,
+            "attempt=$attemptId model=${uiState.selectedVoskModelId} phase=vosk_result transcriptChars=${transcript.length}",
+        )
+        if (confirmationEnabled) {
+            checkAnswer(listOf(arrayListOf(transcript)))
+        } else {
+            handleRecognition(listOf(arrayListOf(transcript)))
+        }
+    }
+
+    private fun releaseVoskRecognition() {
+        voskExecutor.execute {
+            val speechService = voskSpeechService
+            val recognizer = voskRecognizer
+            voskSpeechService = null
+            voskRecognizer = null
+            speechService?.cancel()
+            speechService?.shutdown()
+            recognizer?.close()
+        }
+    }
+
+    private fun pauseVoskPractice(message: String) {
+        cancelRecognition()
+        cancelSpeech()
+        stopPracticeService()
+        updateState {
+            copy(
+                isActive = false,
+                isPaused = true,
+                recognitionStatus = message,
+            )
         }
     }
 
@@ -2682,6 +3063,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
         val hadActiveAttempt = activeRecognitionAttemptId != null
         recognitionAttemptId++
         cancelActiveWhisperAttempt()
+        voskAttemptId++
+        releaseVoskRecognition()
         whisperAudioRecorder?.close()
         whisperAudioRecorder = null
         activeRecognitionAttemptId = null
@@ -2894,6 +3277,9 @@ class MainActivity : androidx.activity.ComponentActivity() {
         whisperExecutor.execute { whisperEngine.close() }
         whisperExecutor.shutdown()
         whisperModelExecutor.shutdown()
+        voskExecutor.execute { voskEngine.close() }
+        voskExecutor.shutdown()
+        voskModelExecutor.shutdown()
         speechRecognizer?.destroy()
         speechRecognizer = null
         textToSpeech?.shutdown()
@@ -2918,6 +3304,11 @@ class MainActivity : androidx.activity.ComponentActivity() {
         private const val OFFLINE_RECOGNITION_KEY = "voicePractice.offlineRecognition"
         private const val WHISPER_RECOGNITION_KEY = "voicePractice.whisperRecognition"
         private const val WHISPER_CONFIRMATION_KEY = "voicePractice.whisperConfirmation"
+        private const val VOSK_RECOGNITION_KEY = "voicePractice.voskRecognition"
+        private const val VOSK_CONFIRMATION_KEY = "voicePractice.voskConfirmation"
+        private const val VOSK_SELECTED_MODEL_KEY = "voicePractice.voskSelectedModel"
+        private const val VOSK_MODELS_DIRECTORY = "vosk-models"
+        private const val MAX_VOSK_LISTENING_MILLIS = 30_000
         private const val WHISPER_SELECTED_MODEL_KEY = "voicePractice.whisperSelectedModel"
         private const val WHISPER_MODEL_PATH_KEY = "voicePractice.whisperModelPath"
         private const val WHISPER_MODEL_NAME_KEY = "voicePractice.whisperModelName"
@@ -2954,6 +3345,10 @@ private fun VoicePracticeScreen(
     onSelectWhisperModel: (String) -> Unit,
     onDownloadWhisperModel: (String) -> Unit,
     onImportWhisperModel: () -> Unit,
+    onVoskRecognitionChange: (Boolean) -> Unit,
+    onVoskConfirmationChange: (Boolean) -> Unit,
+    onSelectVoskModel: (String) -> Unit,
+    onDownloadVoskModel: (String) -> Unit,
     onSegmentedRecognitionChange: (Boolean) -> Unit,
     onRecognitionSilenceChange: (Int) -> Unit,
     onMistakeRepetitionsChange: (Int) -> Unit,
@@ -3170,6 +3565,95 @@ private fun VoicePracticeScreen(
                         fontSize = 11.sp,
                         lineHeight = 16.sp,
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Vosk recognition", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Local speech recognition using a downloadable Vosk model.",
+                                color = Muted,
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp,
+                            )
+                        }
+                        Switch(
+                            checked = state.voskRecognitionEnabled,
+                            onCheckedChange = onVoskRecognitionChange,
+                        )
+                    }
+                    Text(
+                        state.voskModelStatus,
+                        color = if (state.voskModelStatus.startsWith("Не удалось")) Coral else GreenDark,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                    )
+                    VoskModelCatalog.models.forEach { model ->
+                        val installed = model.id in state.installedVoskModelIds
+                        val selected = model.id == state.selectedVoskModelId
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    "${model.title} · ${model.size}" +
+                                        if (model.id == VoskModelCatalog.DEFAULT_MODEL_ID) " · по умолчанию" else "",
+                                    color = Ink,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(
+                                    "Модель для языка ${model.languageCode}.",
+                                    color = Muted,
+                                    fontSize = 10.sp,
+                                )
+                            }
+                            when {
+                                selected && installed -> Text("Выбрана", color = GreenDark, fontSize = 11.sp)
+                                installed -> TextButton(onClick = { onSelectVoskModel(model.id) }) {
+                                    Text("Выбрать", color = GreenDark)
+                                }
+                                else -> TextButton(
+                                    onClick = { onDownloadVoskModel(model.id) },
+                                    enabled = state.voskDownloadingModelId == null,
+                                ) {
+                                    Text("Скачать", color = GreenDark)
+                                }
+                            }
+                        }
+                    }
+                    if (state.voskDownloadingModelId != null) {
+                        state.voskDownloadProgress?.let { progress ->
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } ?: LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Vosk hint mode", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Constrain recognition to accepted translations and voice commands. Off uses free recognition.",
+                                color = Muted,
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp,
+                            )
+                        }
+                        Switch(
+                            checked = state.voskConfirmationEnabled,
+                            onCheckedChange = onVoskConfirmationChange,
+                            enabled = state.voskRecognitionEnabled,
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
