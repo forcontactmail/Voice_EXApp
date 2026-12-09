@@ -1864,6 +1864,32 @@ class MainActivity : androidx.activity.ComponentActivity() {
 
         whisperAudioRecorder?.close()
         val attemptId = ++whisperAttemptId
+        val modelAlreadyLoaded = whisperEngine.isModelLoaded(modelPath)
+        if (modelAlreadyLoaded) {
+            startWhisperRecording(language, modelPath, attemptId)
+            return
+        }
+        updateState {
+            copy(recognitionStatus = "Loading the Whisper model...")
+        }
+        whisperExecutor.execute {
+            try {
+                whisperEngine.loadModel(modelPath)
+            } catch (error: Exception) {
+                mainHandler.post {
+                    if (attemptId != whisperAttemptId || !uiState.isActive) return@post
+                    pauseWhisperPractice("Whisper model loading failed: ${error.message}")
+                }
+                return@execute
+            }
+            mainHandler.post {
+                if (attemptId != whisperAttemptId || !uiState.isActive) return@post
+                startWhisperRecording(language, modelPath, attemptId)
+            }
+        }
+    }
+
+    private fun startWhisperRecording(language: String, modelPath: String, attemptId: Long) {
         updateState { copy(recognitionStatus = "Listening for the translation with Whisper...") }
         whisperAudioRecorder = WhisperAudioRecorder(
             endOfSpeechSilenceMillis = recognitionCompleteSilenceMillis(
@@ -1873,7 +1899,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 mainHandler.post {
                     if (attemptId != whisperAttemptId || !uiState.isActive) return@post
                     whisperAudioRecorder = null
-                    updateState { copy(recognitionStatus = "Whisper is preparing the model and audio...") }
+                    updateState { copy(recognitionStatus = "Whisper is preparing the audio...") }
                     val question = uiState.currentQuestion
                     val confirmationEnabled = uiState.whisperConfirmationEnabled
                     val initialPrompt = if (confirmationEnabled) whisperInitialPrompt(question) else ""
@@ -1955,7 +1981,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 val elapsedSeconds =
                     (android.os.SystemClock.elapsedRealtime() - startedAt) / 1_000
                 val status = if (!whisperInferenceStarted) {
-                    "Whisper is loading the model and preparing transcription (${elapsedSeconds}s)..."
+                    "Whisper is preparing audio (${elapsedSeconds}s)..."
                 } else {
                     "Whisper is processing audio (${elapsedSeconds}s)..."
                 }

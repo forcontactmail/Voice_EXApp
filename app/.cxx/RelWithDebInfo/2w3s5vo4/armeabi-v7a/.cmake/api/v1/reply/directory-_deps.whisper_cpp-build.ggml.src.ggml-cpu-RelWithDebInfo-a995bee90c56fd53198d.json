@@ -1,0 +1,14 @@
+{
+	"backtraceGraph" : 
+	{
+		"commands" : [],
+		"files" : [],
+		"nodes" : []
+	},
+	"installers" : [],
+	"paths" : 
+	{
+		"build" : "_deps/whisper_cpp-build/ggml/src/ggml-cpu",
+		"source" : "/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/armeabi-v7a/_deps/whisper_cpp-src/ggml/src/ggml-cpu"
+	}
+}

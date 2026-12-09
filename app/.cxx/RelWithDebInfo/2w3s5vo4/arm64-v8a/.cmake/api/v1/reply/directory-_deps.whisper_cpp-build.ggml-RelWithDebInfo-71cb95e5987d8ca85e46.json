@@ -1,0 +1,107 @@
+{
+	"backtraceGraph" : 
+	{
+		"commands" : 
+		[
+			"install"
+		],
+		"files" : 
+		[
+			"/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/arm64-v8a/_deps/whisper_cpp-src/ggml/CMakeLists.txt"
+		],
+		"nodes" : 
+		[
+			{
+				"file" : 0
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 349,
+				"parent" : 0
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 350,
+				"parent" : 0
+			},
+			{
+				"command" : 0,
+				"file" : 0,
+				"line" : 414,
+				"parent" : 0
+			}
+		]
+	},
+	"installers" : 
+	[
+		{
+			"backtrace" : 1,
+			"component" : "Unspecified",
+			"destination" : "lib",
+			"paths" : 
+			[
+				"bin/libggml.so"
+			],
+			"targetId" : "ggml::@6dbc1595fb18bdf7ea1f",
+			"targetIndex" : 0,
+			"type" : "target"
+		},
+		{
+			"backtrace" : 1,
+			"component" : "Unspecified",
+			"destination" : "include",
+			"paths" : 
+			[
+				"/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/arm64-v8a/_deps/whisper_cpp-src/ggml/include/ggml.h",
+				"/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/arm64-v8a/_deps/whisper_cpp-src/ggml/include/ggml-cpu.h",
+				"/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/arm64-v8a/_deps/whisper_cpp-src/ggml/include/ggml-alloc.h",
+				"/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/arm64-v8a/_deps/whisper_cpp-src/ggml/include/ggml-backend.h",
+				"/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/arm64-v8a/_deps/whisper_cpp-src/ggml/include/ggml-blas.h",
+				"/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/arm64-v8a/_deps/whisper_cpp-src/ggml/include/ggml-cann.h",
+				"/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/arm64-v8a/_deps/whisper_cpp-src/ggml/include/ggml-cpp.h",
+				"/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/arm64-v8a/_deps/whisper_cpp-src/ggml/include/ggml-cuda.h",
+				"/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/arm64-v8a/_deps/whisper_cpp-src/ggml/include/ggml-opt.h",
+				"/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/arm64-v8a/_deps/whisper_cpp-src/ggml/include/ggml-metal.h",
+				"/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/arm64-v8a/_deps/whisper_cpp-src/ggml/include/ggml-rpc.h",
+				"/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/arm64-v8a/_deps/whisper_cpp-src/ggml/include/ggml-virtgpu.h",
+				"/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/arm64-v8a/_deps/whisper_cpp-src/ggml/include/ggml-sycl.h",
+				"/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/arm64-v8a/_deps/whisper_cpp-src/ggml/include/ggml-vulkan.h",
+				"/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/arm64-v8a/_deps/whisper_cpp-src/ggml/include/ggml-webgpu.h",
+				"/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/arm64-v8a/_deps/whisper_cpp-src/ggml/include/ggml-zendnn.h",
+				"/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/arm64-v8a/_deps/whisper_cpp-src/ggml/include/ggml-openvino.h",
+				"/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/arm64-v8a/_deps/whisper_cpp-src/ggml/include/gguf.h"
+			],
+			"type" : "file"
+		},
+		{
+			"backtrace" : 2,
+			"component" : "Unspecified",
+			"destination" : "lib",
+			"paths" : 
+			[
+				"bin/libggml-base.so"
+			],
+			"targetId" : "ggml-base::@6dbc1595fb18bdf7ea1f",
+			"targetIndex" : 1,
+			"type" : "target"
+		},
+		{
+			"backtrace" : 3,
+			"component" : "Unspecified",
+			"destination" : "lib/cmake/ggml",
+			"paths" : 
+			[
+				"/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/arm64-v8a/_deps/whisper_cpp-build/ggml/ggml-config.cmake",
+				"/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/arm64-v8a/_deps/whisper_cpp-build/ggml/ggml-config-version.cmake"
+			],
+			"type" : "file"
+		}
+	],
+	"paths" : 
+	{
+		"build" : "_deps/whisper_cpp-build/ggml",
+		"source" : "/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/arm64-v8a/_deps/whisper_cpp-src/ggml"
+	}
+}

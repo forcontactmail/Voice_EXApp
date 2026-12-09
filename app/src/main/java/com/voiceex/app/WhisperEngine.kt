@@ -15,6 +15,26 @@ internal class WhisperEngine : Closeable {
     private var loadedModelPath: String? = null
 
     @Synchronized
+    fun loadModel(modelPath: String) {
+        require(modelPath.isNotBlank()) { "Whisper model path is empty." }
+        if (!libraryLoaded) {
+            System.loadLibrary("voice_whisper")
+            libraryLoaded = true
+        }
+        if (contextHandle != 0L && loadedModelPath == modelPath) return
+
+        releaseModel()
+        val loadedContext = nativeLoadModel(modelPath)
+        check(loadedContext != 0L) { "Could not load the selected Whisper model." }
+        contextHandle = loadedContext
+        loadedModelPath = modelPath
+    }
+
+    @Synchronized
+    fun isModelLoaded(modelPath: String): Boolean =
+        contextHandle != 0L && loadedModelPath == modelPath
+
+    @Synchronized
     fun transcribe(
         attemptId: Long,
         modelPath: String,
@@ -24,15 +44,8 @@ internal class WhisperEngine : Closeable {
         onProgress: (Int) -> Unit,
     ): String {
         require(audio.isNotEmpty()) { "No audio was recorded." }
-        if (!libraryLoaded) {
-            System.loadLibrary("voice_whisper")
-            libraryLoaded = true
-        }
-        if (loadedModelPath != modelPath || contextHandle == 0L) {
-            releaseModel()
-            contextHandle = nativeLoadModel(modelPath)
-            check(contextHandle != 0L) { "Could not load the selected Whisper model." }
-            loadedModelPath = modelPath
+        check(contextHandle != 0L && loadedModelPath == modelPath) {
+            "The selected Whisper model is not loaded."
         }
         return checkNotNull(
             nativeTranscribe(

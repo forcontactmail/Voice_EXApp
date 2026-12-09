@@ -1,0 +1,21 @@
+# ninja log v5
+0	12	1796782311304388928	whisper_cpp-populate-prefix/src/whisper_cpp-populate-stamp/whisper_cpp-populate-mkdir	34c0b9810b1f45a9
+0	12	1796782311304388928	/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/x86_64/_deps/whisper_cpp-subbuild/whisper_cpp-populate-prefix/src/whisper_cpp-populate-stamp/whisper_cpp-populate-mkdir	34c0b9810b1f45a9
+12	6830	1796782318122388868	whisper_cpp-populate-prefix/src/whisper_cpp-populate-stamp/whisper_cpp-populate-download	fc82c5c05fad30bd
+12	6830	1796782318122388868	/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/x86_64/_deps/whisper_cpp-subbuild/whisper_cpp-populate-prefix/src/whisper_cpp-populate-stamp/whisper_cpp-populate-download	fc82c5c05fad30bd
+6830	6838	0	whisper_cpp-populate-prefix/src/whisper_cpp-populate-stamp/whisper_cpp-populate-update	29e11281c4826f3f
+6830	6838	0	/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/x86_64/_deps/whisper_cpp-subbuild/whisper_cpp-populate-prefix/src/whisper_cpp-populate-stamp/whisper_cpp-populate-update	29e11281c4826f3f
+6838	6841	1796782318133388868	whisper_cpp-populate-prefix/src/whisper_cpp-populate-stamp/whisper_cpp-populate-patch	7d0845dbaf86f3d5
+6838	6841	1796782318133388868	/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/x86_64/_deps/whisper_cpp-subbuild/whisper_cpp-populate-prefix/src/whisper_cpp-populate-stamp/whisper_cpp-populate-patch	7d0845dbaf86f3d5
+6841	6844	1796782318136388868	whisper_cpp-populate-prefix/src/whisper_cpp-populate-stamp/whisper_cpp-populate-configure	83dfd9a9007d12c3
+6841	6844	1796782318136388868	/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/x86_64/_deps/whisper_cpp-subbuild/whisper_cpp-populate-prefix/src/whisper_cpp-populate-stamp/whisper_cpp-populate-configure	83dfd9a9007d12c3
+6844	6847	1796782318139388868	whisper_cpp-populate-prefix/src/whisper_cpp-populate-stamp/whisper_cpp-populate-build	a5dbb9916293f999
+6844	6847	1796782318139388868	/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/x86_64/_deps/whisper_cpp-subbuild/whisper_cpp-populate-prefix/src/whisper_cpp-populate-stamp/whisper_cpp-populate-build	a5dbb9916293f999
+6847	6850	1796782318142388868	whisper_cpp-populate-prefix/src/whisper_cpp-populate-stamp/whisper_cpp-populate-install	9c43a20bed8d17a8
+6847	6850	1796782318142388868	/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/x86_64/_deps/whisper_cpp-subbuild/whisper_cpp-populate-prefix/src/whisper_cpp-populate-stamp/whisper_cpp-populate-install	9c43a20bed8d17a8
+6850	6853	1796782318145388868	whisper_cpp-populate-prefix/src/whisper_cpp-populate-stamp/whisper_cpp-populate-test	c32978c84b53191e
+6850	6853	1796782318145388868	/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/x86_64/_deps/whisper_cpp-subbuild/whisper_cpp-populate-prefix/src/whisper_cpp-populate-stamp/whisper_cpp-populate-test	c32978c84b53191e
+6853	6858	1796782318150388868	CMakeFiles/whisper_cpp-populate-complete	ef9a5f00e720d908
+6853	6858	1796782318150388868	whisper_cpp-populate-prefix/src/whisper_cpp-populate-stamp/whisper_cpp-populate-done	ef9a5f00e720d908
+6853	6858	1796782318150388868	/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/x86_64/_deps/whisper_cpp-subbuild/CMakeFiles/whisper_cpp-populate-complete	ef9a5f00e720d908
+6853	6858	1796782318150388868	/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/x86_64/_deps/whisper_cpp-subbuild/whisper_cpp-populate-prefix/src/whisper_cpp-populate-stamp/whisper_cpp-populate-done	ef9a5f00e720d908
