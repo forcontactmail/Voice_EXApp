@@ -92,6 +92,8 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.UUID
 import java.io.File
+import java.net.HttpURLConnection
+import java.net.URL
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.util.concurrent.Executors
@@ -191,8 +193,13 @@ private data class PracticeUiState(
     val offlineRecognitionStatus: String = "Checking on-device recognition...",
     val whisperRecognitionEnabled: Boolean = false,
     val whisperConfirmationEnabled: Boolean = false,
-    val whisperModelName: String = "No Whisper model selected.",
-    val whisperModelStatus: String = "Select a whisper.cpp .bin model file to enable Whisper.",
+    val selectedWhisperModelId: String = WhisperModelCatalog.DEFAULT_MODEL_ID,
+    val installedWhisperModelIds: Set<String> = setOf(WhisperModelCatalog.DEFAULT_MODEL_ID),
+    val whisperModelName: String = "Base · мультиязычная",
+    val customWhisperModelName: String? = null,
+    val whisperModelStatus: String = "Модель включена в приложение.",
+    val whisperDownloadingModelId: String? = null,
+    val whisperDownloadProgress: Float? = null,
     val voiceStatus: String = "Loading voices...",
     val recognitionCompleteSilenceHalfSeconds: Int = DEFAULT_RECOGNITION_COMPLETE_SILENCE_HALF_SECONDS,
     val workOnMistakeRepetitions: Int = DEFAULT_MISTAKE_REPETITIONS,
@@ -236,8 +243,13 @@ class MainActivity : androidx.activity.ComponentActivity() {
     private var textToSpeech: TextToSpeech? = null
     private val whisperEngine = WhisperEngine()
     private val whisperExecutor = Executors.newSingleThreadExecutor()
+    private val whisperModelExecutor = Executors.newSingleThreadExecutor()
     private var whisperAudioRecorder: WhisperAudioRecorder? = null
-    private var whisperAttemptId = 0L
+    @Volatile
+    private var whisperAttemptId = android.os.SystemClock.elapsedRealtimeNanos()
+    private var bundledWhisperModelPreparing = false
+    private var whisperProgressTicker: Runnable? = null
+    private var latestWhisperProgress: Int? = null
     private var textToSpeechReady = false
     private var textToSpeechInitializationFailed = false
     private var pendingSpeech: PendingSpeech? = null
@@ -344,7 +356,9 @@ class MainActivity : androidx.activity.ComponentActivity() {
                             onOfflineRecognitionChange = ::saveOfflineRecognition,
                             onWhisperRecognitionChange = ::saveWhisperRecognition,
                             onWhisperConfirmationChange = ::saveWhisperConfirmation,
-                            onChooseWhisperModel = { whisperModelPicker.launch(arrayOf("*/*")) },
+                            onSelectWhisperModel = ::selectWhisperModel,
+                            onDownloadWhisperModel = ::downloadWhisperModel,
+                            onImportWhisperModel = { whisperModelPicker.launch(arrayOf("*/*")) },
                             onSegmentedRecognitionChange = ::saveSegmentedRecognition,
                             onRecognitionSilenceChange = ::saveRecognitionCompleteSilence,
                             onMistakeRepetitionsChange = ::saveMistakeRepetitions,
@@ -523,17 +537,39 @@ class MainActivity : androidx.activity.ComponentActivity() {
 
     private fun loadSavedWhisperSettings() {
         val preferences = getPreferences(MODE_PRIVATE)
-        val modelPath = preferences.getString(WHISPER_MODEL_PATH_KEY, null)
-            ?.takeIf { File(it).isFile }
+        val customModel = preferences.getString(WHISPER_MODEL_PATH_KEY, null)
+            ?.let(::File)
+            ?.takeIf { it.isFile && it.length() >= MINIMUM_WHISPER_MODEL_BYTES }
+        val installedModels = WhisperModelCatalog.models
+            .filter { it.bundled || isWhisperModelInstalled(it) }
+            .map { it.id }
+            .toMutableSet()
+            .apply {
+                if (customModel != null) add(WhisperModelCatalog.CUSTOM_MODEL_ID)
+            }
+        val savedModelId = preferences.getString(WHISPER_SELECTED_MODEL_KEY, null)
+            ?: if (customModel != null) WhisperModelCatalog.CUSTOM_MODEL_ID else WhisperModelCatalog.DEFAULT_MODEL_ID
+        val selectedModelId = savedModelId.takeIf { it in installedModels }
+            ?: WhisperModelCatalog.DEFAULT_MODEL_ID
+        val selectedModel = WhisperModelCatalog.find(selectedModelId)
         uiState = uiState.copy(
             whisperRecognitionEnabled = preferences.getBoolean(WHISPER_RECOGNITION_KEY, false),
             whisperConfirmationEnabled = preferences.getBoolean(WHISPER_CONFIRMATION_KEY, false),
-            whisperModelName = preferences.getString(WHISPER_MODEL_NAME_KEY, null)
-                ?: "No Whisper model selected.",
-            whisperModelStatus = if (modelPath == null) {
-                "Select a whisper.cpp .bin model file to enable Whisper."
+            selectedWhisperModelId = selectedModelId,
+            installedWhisperModelIds = installedModels,
+            customWhisperModelName = preferences.getString(WHISPER_MODEL_NAME_KEY, null)
+                ?.takeIf { customModel != null },
+            whisperModelName = if (selectedModelId == WhisperModelCatalog.CUSTOM_MODEL_ID) {
+                preferences.getString(WHISPER_MODEL_NAME_KEY, null) ?: "Пользовательская модель"
             } else {
-                "Whisper model is ready."
+                selectedModel?.title ?: "Base · мультиязычная"
+            },
+            whisperModelStatus = if (selectedModelId == WhisperModelCatalog.CUSTOM_MODEL_ID) {
+                "Пользовательская модель готова."
+            } else if (selectedModel?.bundled == true) {
+                "Модель включена в приложение."
+            } else {
+                "Модель загружена на устройство."
             },
         )
     }
@@ -556,10 +592,152 @@ class MainActivity : androidx.activity.ComponentActivity() {
         startListening(uiState.currentAnswerRecognitionLanguage)
     }
 
+    private fun whisperModelFile(model: WhisperModelOption): File =
+        File(File(filesDir, WHISPER_MODELS_DIRECTORY), model.fileName)
+
+    private fun isWhisperModelInstalled(model: WhisperModelOption): Boolean {
+        val file = whisperModelFile(model)
+        return file.isFile && file.length() >= model.minimumBytes
+    }
+
+    private fun selectWhisperModel(modelId: String) {
+        if (modelId == WhisperModelCatalog.CUSTOM_MODEL_ID) {
+            val customPath = getPreferences(MODE_PRIVATE).getString(WHISPER_MODEL_PATH_KEY, null)
+            if (customPath == null || !File(customPath).isFile) return
+            getPreferences(MODE_PRIVATE).edit().putString(WHISPER_SELECTED_MODEL_KEY, modelId).apply()
+            updateState {
+                copy(
+                    selectedWhisperModelId = modelId,
+                    whisperModelName = getPreferences(MODE_PRIVATE)
+                        .getString(WHISPER_MODEL_NAME_KEY, null) ?: "Пользовательская модель",
+                    whisperModelStatus = "Пользовательская модель готова.",
+                )
+            }
+            restartActiveRecognition()
+            return
+        }
+        val model = WhisperModelCatalog.find(modelId) ?: return
+        if (!model.bundled && !isWhisperModelInstalled(model)) return
+
+        getPreferences(MODE_PRIVATE).edit().putString(WHISPER_SELECTED_MODEL_KEY, model.id).apply()
+        updateState {
+            copy(
+                selectedWhisperModelId = model.id,
+                whisperModelName = model.title,
+                whisperModelStatus = if (model.bundled) {
+                    "Модель включена в приложение."
+                } else {
+                    "Модель загружена на устройство."
+                },
+            )
+        }
+        restartActiveRecognition()
+    }
+
+    private fun downloadWhisperModel(modelId: String) {
+        val model = WhisperModelCatalog.find(modelId) ?: return
+        val downloadUrl = model.downloadUrl ?: return
+        if (uiState.whisperDownloadingModelId != null) return
+
+        updateState {
+            copy(
+                whisperDownloadingModelId = model.id,
+                whisperDownloadProgress = null,
+                whisperModelStatus = "Подготовка загрузки модели ${model.title} (${model.size})...",
+            )
+        }
+        whisperModelExecutor.execute {
+            val target = whisperModelFile(model)
+            val temporary = File(target.parentFile, "${model.fileName}.part")
+            var connection: HttpURLConnection? = null
+            try {
+                target.parentFile?.mkdirs()
+                connection = URL(downloadUrl).openConnection() as HttpURLConnection
+                connection.connectTimeout = 20_000
+                connection.readTimeout = 60_000
+                connection.instanceFollowRedirects = true
+                check(connection.responseCode == HttpURLConnection.HTTP_OK) {
+                    "Сервер модели ответил HTTP ${connection.responseCode}."
+                }
+                val totalBytes = connection.contentLengthLong
+                connection.inputStream.use { input ->
+                    temporary.outputStream().buffered().use { output ->
+                        val buffer = ByteArray(128 * 1024)
+                        var downloadedBytes = 0L
+                        var lastReportedPercent = -1
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            output.write(buffer, 0, count)
+                            downloadedBytes += count
+                            if (totalBytes > 0) {
+                                val percent = (downloadedBytes * 100 / totalBytes).toInt()
+                                if (percent != lastReportedPercent) {
+                                    lastReportedPercent = percent
+                                    val progress = (downloadedBytes.toFloat() / totalBytes).coerceIn(0f, 1f)
+                                    mainHandler.post {
+                                        updateState {
+                                            copy(
+                                                whisperDownloadProgress = progress,
+                                                whisperModelStatus = "Загружается ${model.title}: $percent%",
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                check(temporary.length() >= model.minimumBytes) {
+                    "Загруженный файл меньше ожидаемого размера модели ${model.size}."
+                }
+                check(whisperModelSha1(temporary) == model.sha1) {
+                    "Проверка целостности модели не пройдена. Попробуйте загрузить ещё раз."
+                }
+                Files.move(
+                    temporary.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+                getPreferences(MODE_PRIVATE).edit()
+                    .putString(WHISPER_SELECTED_MODEL_KEY, model.id)
+                    .apply()
+                mainHandler.post {
+                    updateState {
+                        copy(
+                            selectedWhisperModelId = model.id,
+                            installedWhisperModelIds = installedWhisperModelIds + model.id,
+                            whisperModelName = model.title,
+                            whisperModelStatus = "${model.title} загружена и выбрана.",
+                            whisperDownloadingModelId = null,
+                            whisperDownloadProgress = null,
+                        )
+                    }
+                    restartActiveRecognition()
+                }
+            } catch (error: Exception) {
+                temporary.delete()
+                mainHandler.post {
+                    updateState {
+                        copy(
+                            whisperModelStatus = "Не удалось загрузить модель: " +
+                                (error.message ?: error.javaClass.simpleName),
+                            whisperDownloadingModelId = null,
+                            whisperDownloadProgress = null,
+                        )
+                    }
+                }
+            } finally {
+                connection?.disconnect()
+            }
+        }
+    }
+
     private fun importWhisperModel(uri: Uri) {
-        updateState { copy(whisperModelStatus = "Importing Whisper model...") }
+        updateState { copy(whisperModelStatus = "Импорт пользовательской модели...") }
         val temporaryFile = File(filesDir, "$WHISPER_MODEL_FILE_NAME.tmp")
-        whisperExecutor.execute {
+        whisperModelExecutor.execute {
             try {
                 val displayName = contentResolver.query(
                     uri,
@@ -595,12 +773,16 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 getPreferences(MODE_PRIVATE).edit()
                     .putString(WHISPER_MODEL_PATH_KEY, modelFile.absolutePath)
                     .putString(WHISPER_MODEL_NAME_KEY, displayName)
+                    .putString(WHISPER_SELECTED_MODEL_KEY, WhisperModelCatalog.CUSTOM_MODEL_ID)
                     .apply()
                 mainHandler.post {
                     updateState {
                         copy(
+                            selectedWhisperModelId = WhisperModelCatalog.CUSTOM_MODEL_ID,
+                            installedWhisperModelIds = installedWhisperModelIds + WhisperModelCatalog.CUSTOM_MODEL_ID,
+                            customWhisperModelName = displayName,
                             whisperModelName = displayName,
-                            whisperModelStatus = "Whisper model is ready.",
+                            whisperModelStatus = "Пользовательская модель готова и выбрана.",
                         )
                     }
                     restartActiveRecognition()
@@ -609,7 +791,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 temporaryFile.delete()
                 mainHandler.post {
                     updateState {
-                        copy(whisperModelStatus = "Could not import Whisper model: ${error.message ?: error.javaClass.simpleName}")
+                        copy(
+                            whisperModelStatus = "Не удалось импортировать модель: " +
+                                (error.message ?: error.javaClass.simpleName),
+                        )
                     }
                 }
             }
@@ -1305,8 +1490,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
             )
         }
         if (uiState.whisperRecognitionEnabled) {
-            if (getWhisperModelPath() == null) {
-                updateState { copy(recognitionStatus = "Select a Whisper model in Settings before starting practice.") }
+            if (!canUseSelectedWhisperModel()) {
+                updateState {
+                    copy(recognitionStatus = "Выбранная модель недоступна. Выберите или загрузите модель в настройках Whisper.")
+                }
                 return
             }
         } else {
@@ -1657,9 +1844,16 @@ class MainActivity : androidx.activity.ComponentActivity() {
     }
 
     private fun startWhisperListening(language: String) {
+        val selectedModel = WhisperModelCatalog.find(uiState.selectedWhisperModelId)
+        if (selectedModel?.bundled == true && !isWhisperModelInstalled(selectedModel)) {
+            prepareBundledWhisperModel(selectedModel, language)
+            return
+        }
         val modelPath = getWhisperModelPath()
         if (modelPath == null) {
-            updateState { copy(recognitionStatus = "Select a Whisper model in Settings before speaking.") }
+            updateState {
+                copy(recognitionStatus = "Выбранная модель недоступна. Выберите или загрузите модель в настройках Whisper.")
+            }
             return
         }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
@@ -1671,31 +1865,47 @@ class MainActivity : androidx.activity.ComponentActivity() {
         val attemptId = ++whisperAttemptId
         updateState { copy(recognitionStatus = "Listening for the translation with Whisper...") }
         whisperAudioRecorder = WhisperAudioRecorder(
+            endOfSpeechSilenceMillis = recognitionCompleteSilenceMillis(
+                uiState.recognitionCompleteSilenceHalfSeconds,
+            ),
             onRecorded = { audio ->
                 mainHandler.post {
                     if (attemptId != whisperAttemptId || !uiState.isActive) return@post
                     whisperAudioRecorder = null
-                    updateState { copy(recognitionStatus = "Whisper is transcribing the answer...") }
+                    updateState { copy(recognitionStatus = "Whisper is preparing the model and audio...") }
                     val question = uiState.currentQuestion
                     val confirmationEnabled = uiState.whisperConfirmationEnabled
                     val initialPrompt = if (confirmationEnabled) whisperInitialPrompt(question) else ""
+                    startWhisperProgressTicker(attemptId)
                     whisperExecutor.execute {
                         val transcription = try {
                             whisperEngine.transcribe(
+                                attemptId = attemptId,
                                 modelPath = modelPath,
                                 audio = audio,
                                 language = Locale.forLanguageTag(language).language.ifBlank { "en" },
                                 initialPrompt = initialPrompt,
+                                onProgress = { progress ->
+                                    mainHandler.post {
+                                        if (attemptId != whisperAttemptId || !uiState.isActive) return@post
+                                        latestWhisperProgress = progress
+                                        updateState {
+                                            copy(recognitionStatus = "Whisper transcription progress: $progress%")
+                                        }
+                                    }
+                                },
                             )
                         } catch (error: Exception) {
                             mainHandler.post {
                                 if (attemptId != whisperAttemptId || !uiState.isActive) return@post
+                                stopWhisperProgressTicker()
                                 pauseWhisperPractice("Whisper recognition failed: ${error.message}")
                             }
                             return@execute
                         }
                         mainHandler.post {
                             if (attemptId != whisperAttemptId || !uiState.isActive) return@post
+                            stopWhisperProgressTicker()
                             if (transcription.isBlank()) {
                                 updateState { copy(recognitionStatus = "Whisper returned no speech. Listening again...") }
                                 startListening(uiState.currentAnswerRecognitionLanguage)
@@ -1724,7 +1934,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
     }
 
     private fun pauseWhisperPractice(message: String) {
-        whisperAttemptId++
+        cancelActiveWhisperAttempt()
         whisperAudioRecorder?.close()
         whisperAudioRecorder = null
         stopPracticeService()
@@ -1737,9 +1947,107 @@ class MainActivity : androidx.activity.ComponentActivity() {
         }
     }
 
-    private fun getWhisperModelPath(): String? =
-        getPreferences(MODE_PRIVATE).getString(WHISPER_MODEL_PATH_KEY, null)
-            ?.takeIf { File(it).isFile }
+    private fun startWhisperProgressTicker(attemptId: Long) {
+        stopWhisperProgressTicker()
+        latestWhisperProgress = null
+        val startedAt = android.os.SystemClock.elapsedRealtime()
+        val ticker = object : Runnable {
+            override fun run() {
+                if (attemptId != whisperAttemptId || !uiState.isActive) {
+                    stopWhisperProgressTicker()
+                    return
+                }
+                val elapsedSeconds =
+                    (android.os.SystemClock.elapsedRealtime() - startedAt) / 1_000
+                val progress = latestWhisperProgress
+                val status = if (progress == null) {
+                    "Whisper is loading the model and preparing transcription (${elapsedSeconds}s)..."
+                } else {
+                    "Whisper is transcribing: $progress% (${elapsedSeconds}s)..."
+                }
+                updateState { copy(recognitionStatus = status) }
+                mainHandler.postDelayed(this, WHISPER_PROGRESS_UPDATE_INTERVAL_MILLIS)
+            }
+        }
+        whisperProgressTicker = ticker
+        mainHandler.postDelayed(ticker, WHISPER_PROGRESS_UPDATE_INTERVAL_MILLIS)
+    }
+
+    private fun stopWhisperProgressTicker() {
+        whisperProgressTicker?.let(mainHandler::removeCallbacks)
+        whisperProgressTicker = null
+        latestWhisperProgress = null
+    }
+
+    private fun cancelActiveWhisperAttempt() {
+        val cancelledAttemptId = whisperAttemptId
+        whisperAttemptId = cancelledAttemptId + 1
+        whisperEngine.cancelTranscription(cancelledAttemptId)
+        stopWhisperProgressTicker()
+    }
+
+    private fun canUseSelectedWhisperModel(): Boolean {
+        if (uiState.selectedWhisperModelId == WhisperModelCatalog.CUSTOM_MODEL_ID) {
+            return getWhisperModelPath() != null
+        }
+        val model = WhisperModelCatalog.find(uiState.selectedWhisperModelId) ?: return false
+        return model.bundled || isWhisperModelInstalled(model)
+    }
+
+    private fun getWhisperModelPath(): String? {
+        if (uiState.selectedWhisperModelId == WhisperModelCatalog.CUSTOM_MODEL_ID) {
+            return getPreferences(MODE_PRIVATE).getString(WHISPER_MODEL_PATH_KEY, null)
+                ?.takeIf { File(it).isFile && File(it).length() >= MINIMUM_WHISPER_MODEL_BYTES }
+        }
+        val model = WhisperModelCatalog.find(uiState.selectedWhisperModelId) ?: return null
+        return whisperModelFile(model).takeIf { isWhisperModelInstalled(model) }?.absolutePath
+    }
+
+    private fun prepareBundledWhisperModel(model: WhisperModelOption, language: String) {
+        if (bundledWhisperModelPreparing) return
+        bundledWhisperModelPreparing = true
+        updateState {
+            copy(recognitionStatus = "Подготовка встроенной модели Whisper. Это нужно сделать один раз...")
+        }
+        whisperExecutor.execute {
+            val target = whisperModelFile(model)
+            val temporary = File(target.parentFile, "${model.fileName}.part")
+            try {
+                target.parentFile?.mkdirs()
+                assets.open("$WHISPER_ASSETS_DIRECTORY/${model.fileName}").use { input ->
+                    temporary.outputStream().buffered().use { output -> input.copyTo(output) }
+                }
+                check(temporary.length() >= model.minimumBytes && whisperModelSha1(temporary) == model.sha1) {
+                    "Встроенная модель Whisper не прошла проверку целостности."
+                }
+                Files.move(
+                    temporary.toPath(),
+                    target.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+                mainHandler.post {
+                    bundledWhisperModelPreparing = false
+                    updateState {
+                        copy(
+                            installedWhisperModelIds = installedWhisperModelIds + model.id,
+                            recognitionStatus = "Встроенная модель готова. Продолжаем распознавание...",
+                        )
+                    }
+                    if (uiState.isActive) startWhisperListening(language)
+                }
+            } catch (error: Exception) {
+                temporary.delete()
+                mainHandler.post {
+                    bundledWhisperModelPreparing = false
+                    pauseWhisperPractice(
+                        "Не удалось подготовить встроенную Whisper-модель: " +
+                            (error.message ?: error.javaClass.simpleName),
+                    )
+                }
+            }
+        }
+    }
 
     private fun createRecognitionListener(attemptId: Long) = object : RecognitionListener {
         private var speechStartedAtElapsedRealtime: Long? = null
@@ -2311,7 +2619,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
         finishRecognitionSupportCheck()
         val hadActiveAttempt = activeRecognitionAttemptId != null
         recognitionAttemptId++
-        whisperAttemptId++
+        cancelActiveWhisperAttempt()
         whisperAudioRecorder?.close()
         whisperAudioRecorder = null
         activeRecognitionAttemptId = null
@@ -2523,6 +2831,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
         stopPracticeService()
         whisperExecutor.execute { whisperEngine.close() }
         whisperExecutor.shutdown()
+        whisperModelExecutor.shutdown()
         speechRecognizer?.destroy()
         speechRecognizer = null
         textToSpeech?.shutdown()
@@ -2547,9 +2856,13 @@ class MainActivity : androidx.activity.ComponentActivity() {
         private const val OFFLINE_RECOGNITION_KEY = "voicePractice.offlineRecognition"
         private const val WHISPER_RECOGNITION_KEY = "voicePractice.whisperRecognition"
         private const val WHISPER_CONFIRMATION_KEY = "voicePractice.whisperConfirmation"
+        private const val WHISPER_SELECTED_MODEL_KEY = "voicePractice.whisperSelectedModel"
         private const val WHISPER_MODEL_PATH_KEY = "voicePractice.whisperModelPath"
         private const val WHISPER_MODEL_NAME_KEY = "voicePractice.whisperModelName"
         private const val WHISPER_MODEL_FILE_NAME = "whisper-model.bin"
+        private const val WHISPER_MODELS_DIRECTORY = "whisper-models"
+        private const val WHISPER_ASSETS_DIRECTORY = "whisper"
+        private const val WHISPER_PROGRESS_UPDATE_INTERVAL_MILLIS = 1_000L
         private const val MINIMUM_WHISPER_MODEL_BYTES = 1_000_000L
         private const val SEGMENTED_RECOGNITION_KEY = "voicePractice.segmentedRecognition"
         private const val RECOGNITION_COMPLETE_SILENCE_KEY = "voicePractice.recognitionCompleteSilenceHalfSeconds"
@@ -2576,7 +2889,9 @@ private fun VoicePracticeScreen(
     onOfflineRecognitionChange: (Boolean) -> Unit,
     onWhisperRecognitionChange: (Boolean) -> Unit,
     onWhisperConfirmationChange: (Boolean) -> Unit,
-    onChooseWhisperModel: () -> Unit,
+    onSelectWhisperModel: (String) -> Unit,
+    onDownloadWhisperModel: (String) -> Unit,
+    onImportWhisperModel: () -> Unit,
     onSegmentedRecognitionChange: (Boolean) -> Unit,
     onRecognitionSilenceChange: (Int) -> Unit,
     onMistakeRepetitionsChange: (Int) -> Unit,
@@ -2601,9 +2916,11 @@ private fun VoicePracticeScreen(
     var whisperLicenseOpen by remember { mutableStateOf(false) }
     val context = LocalContext.current
     val whisperLicense = remember(context) {
-        context.resources.openRawResource(R.raw.whisper_cpp_license)
-            .bufferedReader()
-            .use { it.readText() }
+        val softwareLicense = context.resources.openRawResource(R.raw.whisper_cpp_license)
+            .bufferedReader().use { it.readText() }
+        val modelLicense = context.resources.openRawResource(R.raw.openai_whisper_license)
+            .bufferedReader().use { it.readText() }
+        "whisper.cpp\n\n$softwareLicense\n\nWhisper model\n\n$modelLicense"
     }
     Column(
         modifier = Modifier
@@ -2799,7 +3116,7 @@ private fun VoicePracticeScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Whisper recognition", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "Use a local whisper.cpp model instead of Android speech recognition.",
+                                "Uses the Speech completion silence setting; 12 seconds is only a safety limit. Transcription shows progress.",
                                 color = Muted,
                                 fontSize = 11.sp,
                                 lineHeight = 16.sp,
@@ -2810,17 +3127,96 @@ private fun VoicePracticeScreen(
                             onCheckedChange = onWhisperRecognitionChange,
                         )
                     }
-                    TextButton(onClick = onChooseWhisperModel) {
-                        Text("Choose Whisper model (.bin)", color = GreenDark)
-                    }
                     Text(
-                        "${state.whisperModelName} ${state.whisperModelStatus}",
-                        color = if (state.whisperModelStatus == "Whisper model is ready.") GreenDark else Coral,
+                        "Модель: ${state.whisperModelName}. ${state.whisperModelStatus}",
+                        color = if (state.whisperModelStatus.startsWith("Не удалось")) Coral else GreenDark,
                         fontSize = 11.sp,
                         lineHeight = 16.sp,
                     )
+                    Text(
+                        "Выберите установленную модель или скачайте другую. Все модели ниже поддерживают русский язык.",
+                        color = Muted,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                    )
+                    WhisperModelCatalog.models.forEach { model ->
+                        val installed = model.id in state.installedWhisperModelIds
+                        val selected = model.id == state.selectedWhisperModelId
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    "${model.title} · ${model.size}" +
+                                        if (model.bundled) " · в приложении" else "",
+                                    color = Ink,
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                Text(model.description, color = Muted, fontSize = 10.sp, lineHeight = 14.sp)
+                            }
+                            when {
+                                selected -> Text("Выбрана", color = GreenDark, fontSize = 11.sp)
+                                installed -> TextButton(
+                                    onClick = { onSelectWhisperModel(model.id) },
+                                ) {
+                                    Text("Выбрать", color = GreenDark)
+                                }
+                                else -> TextButton(
+                                    onClick = { onDownloadWhisperModel(model.id) },
+                                    enabled = state.whisperDownloadingModelId == null,
+                                ) {
+                                    Text("Скачать", color = GreenDark)
+                                }
+                            }
+                        }
+                    }
+                    if (WhisperModelCatalog.CUSTOM_MODEL_ID in state.installedWhisperModelIds) {
+                        val selected =
+                            state.selectedWhisperModelId == WhisperModelCatalog.CUSTOM_MODEL_ID
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                Text(
+                                    "Своя модель · ${state.customWhisperModelName ?: "импортирована"}",
+                                    color = Ink,
+                                    fontSize = 12.sp,
+                                )
+                                Text("Импортированный файл .bin", color = Muted, fontSize = 10.sp)
+                            }
+                            if (selected) {
+                                Text("Выбрана", color = GreenDark, fontSize = 11.sp)
+                            } else {
+                                TextButton(onClick = { onSelectWhisperModel(WhisperModelCatalog.CUSTOM_MODEL_ID) }) {
+                                    Text("Выбрать", color = GreenDark)
+                                }
+                            }
+                        }
+                    }
+                    if (state.whisperDownloadingModelId != null) {
+                        state.whisperDownloadProgress?.let { progress ->
+                            LinearProgressIndicator(
+                                progress = { progress },
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        } ?: LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
+                        Text(
+                            state.whisperModelStatus,
+                            color = GreenDark,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                        )
+                    }
+                    TextButton(onClick = onImportWhisperModel) {
+                        Text("Импортировать свою .bin-модель…", color = GreenDark)
+                    }
                     TextButton(onClick = { whisperLicenseOpen = true }) {
-                        Text("View whisper.cpp license", color = GreenDark)
+                        Text("Лицензии whisper.cpp и модели", color = GreenDark)
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -3198,7 +3594,7 @@ private fun VoicePracticeScreen(
     if (whisperLicenseOpen) {
         AlertDialog(
             onDismissRequest = { whisperLicenseOpen = false },
-            title = { Text("whisper.cpp MIT License") },
+            title = { Text("Лицензии Whisper") },
             text = {
                 Text(
                     whisperLicense,
