@@ -2239,8 +2239,18 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 speechService = SpeechService(recognizer, VoskEngine.SAMPLE_RATE)
                 voskRecognizer = recognizer
                 voskSpeechService = speechService
-                val listener = createVoskRecognitionListener(attemptId, language, confirmationEnabled)
-                check(speechService.startListening(listener, MAX_VOSK_LISTENING_MILLIS)) {
+                val listeningStartedAt = android.os.SystemClock.elapsedRealtime()
+                val listener = createVoskRecognitionListener(
+                    attemptId,
+                    language,
+                    confirmationEnabled,
+                    listeningStartedAt,
+                )
+                Log.d(
+                    VOSK_DIAGNOSTICS_TAG,
+                    "attempt=$attemptId model=${model.id} phase=listening_start timeout=none",
+                )
+                check(speechService.startListening(listener)) {
                     "Vosk microphone recognition is already running."
                 }
                 mainHandler.post {
@@ -2273,14 +2283,23 @@ class MainActivity : androidx.activity.ComponentActivity() {
         attemptId: Long,
         language: String,
         confirmationEnabled: Boolean,
+        listeningStartedAt: Long,
     ) = object : VoskRecognitionListener {
         override fun onPartialResult(hypothesis: String?) = Unit
 
         override fun onResult(hypothesis: String?) {
+            Log.d(
+                VOSK_DIAGNOSTICS_TAG,
+                "attempt=$attemptId phase=result durationMs=${android.os.SystemClock.elapsedRealtime() - listeningStartedAt}",
+            )
             processVoskHypothesis(attemptId, hypothesis, language, confirmationEnabled)
         }
 
         override fun onFinalResult(hypothesis: String?) {
+            Log.d(
+                VOSK_DIAGNOSTICS_TAG,
+                "attempt=$attemptId phase=final_result durationMs=${android.os.SystemClock.elapsedRealtime() - listeningStartedAt}",
+            )
             processVoskHypothesis(attemptId, hypothesis, language, confirmationEnabled)
         }
 
@@ -2297,6 +2316,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
         override fun onTimeout() {
             mainHandler.post {
                 if (attemptId != voskAttemptId || !uiState.isActive) return@post
+                Log.w(
+                    VOSK_DIAGNOSTICS_TAG,
+                    "attempt=$attemptId phase=timeout durationMs=${android.os.SystemClock.elapsedRealtime() - listeningStartedAt}",
+                )
                 voskAttemptId++
                 releaseVoskRecognition()
                 updateState { copy(recognitionStatus = "No speech was recognized. Listening again with Vosk...") }
@@ -3440,7 +3463,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
         private const val VOSK_CONFIRMATION_KEY = "voicePractice.voskConfirmation"
         private const val VOSK_SELECTED_MODEL_KEY = "voicePractice.voskSelectedModel"
         private const val VOSK_MODELS_DIRECTORY = "vosk-models"
-        private const val MAX_VOSK_LISTENING_MILLIS = 30_000
         private const val WHISPER_SELECTED_MODEL_KEY = "voicePractice.whisperSelectedModel"
         private const val WHISPER_MODEL_PATH_KEY = "voicePractice.whisperModelPath"
         private const val WHISPER_MODEL_NAME_KEY = "voicePractice.whisperModelName"
