@@ -168,7 +168,12 @@ Java_com_voiceex_app_WhisperEngine_nativeTranscribe(
     params.language = languageChars;
     params.initial_prompt = promptChars;
     params.no_context = true;
-    params.single_segment = false;
+    params.no_timestamps = true;
+    params.suppress_nst = true;
+    params.single_segment = true;
+    params.max_tokens = 128;
+    params.temperature_inc = 0.0f;
+    params.greedy.best_of = 1;
     params.n_threads = std::max(1, std::min(4, static_cast<int>(std::thread::hardware_concurrency())));
     params.audio_ctx = std::min(
         std::max(1, static_cast<int>(audioContextTokens)),
