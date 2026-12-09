@@ -1,6 +1,8 @@
 #include <jni.h>
+#include <android/log.h>
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <string>
 #include <thread>
 
@@ -8,6 +10,7 @@
 
 namespace {
 
+constexpr char kWhisperDiagnosticsTag[] = "VoiceExWhisperDiag";
 std::atomic<jlong> cancelledAttemptId{0};
 
 void throwIllegalState(JNIEnv *env, const char *message) {
@@ -184,7 +187,27 @@ Java_com_voiceex_app_WhisperEngine_nativeTranscribe(
     params.abort_callback = shouldAbort;
     params.abort_callback_user_data = &callbackData;
 
+    const auto inferenceStartedAt = std::chrono::steady_clock::now();
+    __android_log_print(
+        ANDROID_LOG_INFO,
+        kWhisperDiagnosticsTag,
+        "attempt=%lld phase=whisper_full_start audioMs=%lld threads=%d",
+        static_cast<long long>(attemptId),
+        static_cast<long long>(audioLength) * 1000 / 16000,
+        params.n_threads
+    );
     const int result = whisper_full(context, params, audio, audioLength);
+    const auto inferenceDurationMs = std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - inferenceStartedAt
+    ).count();
+    __android_log_print(
+        result == 0 ? ANDROID_LOG_INFO : ANDROID_LOG_ERROR,
+        kWhisperDiagnosticsTag,
+        "attempt=%lld phase=whisper_full_complete durationMs=%lld result=%d",
+        static_cast<long long>(attemptId),
+        static_cast<long long>(inferenceDurationMs),
+        result
+    );
     env->DeleteGlobalRef(listenerGlobal);
     env->ReleaseFloatArrayElements(audioData, audio, JNI_ABORT);
     env->ReleaseStringUTFChars(language, languageChars);
