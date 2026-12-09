@@ -1,0 +1,3 @@
+/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/arm64-v8a/_deps/whisper_cpp-subbuild/CMakeFiles/whisper_cpp-populate.dir
+/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/arm64-v8a/_deps/whisper_cpp-subbuild/CMakeFiles/edit_cache.dir
+/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/arm64-v8a/_deps/whisper_cpp-subbuild/CMakeFiles/rebuild_cache.dir

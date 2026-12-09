@@ -1,0 +1,6 @@
+/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/x86_64/_deps/whisper_cpp-src/CMakeLists.txt
+/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/x86_64/_deps/whisper_cpp-src/ggml/CMakeLists.txt
+/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/x86_64/_deps/whisper_cpp-src/ggml/src/CMakeLists.txt
+/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/x86_64/_deps/whisper_cpp-src/ggml/src/ggml-cpu/CMakeLists.txt
+/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/x86_64/_deps/whisper_cpp-src/src/CMakeLists.txt
+/workspaces/Voice_EXApp/app/src/main/cpp/CMakeLists.txt

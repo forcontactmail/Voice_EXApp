@@ -1,0 +1,220 @@
+{
+	"configurations" : 
+	[
+		{
+			"directories" : 
+			[
+				{
+					"build" : ".",
+					"childIndexes" : 
+					[
+						1
+					],
+					"hasInstallRule" : true,
+					"jsonFile" : "directory-.-RelWithDebInfo-f5ebdc15457944623624.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.6.0"
+					},
+					"projectIndex" : 0,
+					"source" : ".",
+					"targetIndexes" : 
+					[
+						4
+					]
+				},
+				{
+					"build" : "_deps/whisper_cpp-build",
+					"childIndexes" : 
+					[
+						2,
+						5
+					],
+					"hasInstallRule" : true,
+					"jsonFile" : "directory-_deps.whisper_cpp-build-RelWithDebInfo-623fb7ee92852a6d67aa.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.5"
+					},
+					"parentIndex" : 0,
+					"projectIndex" : 1,
+					"source" : "/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/x86/_deps/whisper_cpp-src"
+				},
+				{
+					"build" : "_deps/whisper_cpp-build/ggml",
+					"childIndexes" : 
+					[
+						3
+					],
+					"hasInstallRule" : true,
+					"jsonFile" : "directory-_deps.whisper_cpp-build.ggml-RelWithDebInfo-9c961fe160d7fcf34f4f.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 1,
+					"projectIndex" : 2,
+					"source" : "/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/x86/_deps/whisper_cpp-src/ggml"
+				},
+				{
+					"build" : "_deps/whisper_cpp-build/ggml/src",
+					"childIndexes" : 
+					[
+						4
+					],
+					"hasInstallRule" : true,
+					"jsonFile" : "directory-_deps.whisper_cpp-build.ggml.src-RelWithDebInfo-77210ab4637d03c78746.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 2,
+					"projectIndex" : 2,
+					"source" : "/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/x86/_deps/whisper_cpp-src/ggml/src",
+					"targetIndexes" : 
+					[
+						0,
+						1,
+						2
+					]
+				},
+				{
+					"build" : "_deps/whisper_cpp-build/ggml/src/ggml-cpu",
+					"jsonFile" : "directory-_deps.whisper_cpp-build.ggml.src.ggml-cpu-RelWithDebInfo-29a9a976616e6d9d502c.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.14"
+					},
+					"parentIndex" : 3,
+					"projectIndex" : 2,
+					"source" : "/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/x86/_deps/whisper_cpp-src/ggml/src/ggml-cpu"
+				},
+				{
+					"build" : "_deps/whisper_cpp-build/src",
+					"jsonFile" : "directory-_deps.whisper_cpp-build.src-RelWithDebInfo-199b5c5a495ebe07fe46.json",
+					"minimumCMakeVersion" : 
+					{
+						"string" : "3.5"
+					},
+					"parentIndex" : 1,
+					"projectIndex" : 1,
+					"source" : "/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/x86/_deps/whisper_cpp-src/src",
+					"targetIndexes" : 
+					[
+						3,
+						5
+					]
+				}
+			],
+			"name" : "RelWithDebInfo",
+			"projects" : 
+			[
+				{
+					"childIndexes" : 
+					[
+						1
+					],
+					"directoryIndexes" : 
+					[
+						0
+					],
+					"name" : "voice_ex_whisper",
+					"targetIndexes" : 
+					[
+						4
+					]
+				},
+				{
+					"childIndexes" : 
+					[
+						2
+					],
+					"directoryIndexes" : 
+					[
+						1,
+						5
+					],
+					"name" : "whisper.cpp",
+					"parentIndex" : 0,
+					"targetIndexes" : 
+					[
+						3,
+						5
+					]
+				},
+				{
+					"directoryIndexes" : 
+					[
+						2,
+						3,
+						4
+					],
+					"name" : "ggml",
+					"parentIndex" : 1,
+					"targetIndexes" : 
+					[
+						0,
+						1,
+						2
+					]
+				}
+			],
+			"targets" : 
+			[
+				{
+					"directoryIndex" : 3,
+					"id" : "ggml::@6dbc1595fb18bdf7ea1f",
+					"jsonFile" : "target-ggml-RelWithDebInfo-285c031ee4aa4772d1f8.json",
+					"name" : "ggml",
+					"projectIndex" : 2
+				},
+				{
+					"directoryIndex" : 3,
+					"id" : "ggml-base::@6dbc1595fb18bdf7ea1f",
+					"jsonFile" : "target-ggml-base-RelWithDebInfo-920491a370b66ee3a5ea.json",
+					"name" : "ggml-base",
+					"projectIndex" : 2
+				},
+				{
+					"directoryIndex" : 3,
+					"id" : "ggml-cpu::@6dbc1595fb18bdf7ea1f",
+					"jsonFile" : "target-ggml-cpu-RelWithDebInfo-a409ff75c27117649b89.json",
+					"name" : "ggml-cpu",
+					"projectIndex" : 2
+				},
+				{
+					"directoryIndex" : 5,
+					"id" : "parakeet::@026db8a8bd21830426f8",
+					"jsonFile" : "target-parakeet-RelWithDebInfo-0126cf2c7b634d4d7ada.json",
+					"name" : "parakeet",
+					"projectIndex" : 1
+				},
+				{
+					"directoryIndex" : 0,
+					"id" : "voice_whisper::@6890427a1f51a3e7e1df",
+					"jsonFile" : "target-voice_whisper-RelWithDebInfo-b85af0b8b63bbbffeb5e.json",
+					"name" : "voice_whisper",
+					"projectIndex" : 0
+				},
+				{
+					"directoryIndex" : 5,
+					"id" : "whisper::@026db8a8bd21830426f8",
+					"jsonFile" : "target-whisper-RelWithDebInfo-b8b20f399e3abf51ec1b.json",
+					"name" : "whisper",
+					"projectIndex" : 1
+				}
+			]
+		}
+	],
+	"kind" : "codemodel",
+	"paths" : 
+	{
+		"build" : "/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/x86",
+		"source" : "/workspaces/Voice_EXApp/app/src/main/cpp"
+	},
+	"version" : 
+	{
+		"major" : 2,
+		"minor" : 3
+	}
+}

@@ -1,0 +1,80 @@
+{
+  "buildFiles": [
+    "/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/armeabi-v7a/_deps/whisper_cpp-src/CMakeLists.txt",
+    "/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/armeabi-v7a/_deps/whisper_cpp-src/ggml/CMakeLists.txt",
+    "/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/armeabi-v7a/_deps/whisper_cpp-src/ggml/src/CMakeLists.txt",
+    "/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/armeabi-v7a/_deps/whisper_cpp-src/ggml/src/ggml-cpu/CMakeLists.txt",
+    "/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/armeabi-v7a/_deps/whisper_cpp-src/src/CMakeLists.txt",
+    "/workspaces/Voice_EXApp/app/src/main/cpp/CMakeLists.txt"
+  ],
+  "cleanCommandsComponents": [
+    [
+      "/home/codespace/Android/Sdk/cmake/3.22.1/bin/ninja",
+      "-C",
+      "/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/armeabi-v7a",
+      "clean"
+    ]
+  ],
+  "buildTargetsCommandComponents": [
+    "/home/codespace/Android/Sdk/cmake/3.22.1/bin/ninja",
+    "-C",
+    "/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/armeabi-v7a",
+    "{LIST_OF_TARGETS_TO_BUILD}"
+  ],
+  "libraries": {
+    "ggml::@6dbc1595fb18bdf7ea1f": {
+      "artifactName": "ggml",
+      "abi": "armeabi-v7a",
+      "output": "/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/armeabi-v7a/bin/libggml.so",
+      "runtimeFiles": [
+        "/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/armeabi-v7a/bin/libggml-cpu.so",
+        "/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/armeabi-v7a/bin/libggml-base.so"
+      ]
+    },
+    "voice_whisper::@6890427a1f51a3e7e1df": {
+      "artifactName": "voice_whisper",
+      "abi": "armeabi-v7a",
+      "output": "/workspaces/Voice_EXApp/app/build/intermediates/cxx/RelWithDebInfo/2w3s5vo4/obj/armeabi-v7a/libvoice_whisper.so",
+      "runtimeFiles": [
+        "/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/armeabi-v7a/bin/libwhisper.so",
+        "/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/armeabi-v7a/bin/libggml.so",
+        "/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/armeabi-v7a/bin/libggml-cpu.so",
+        "/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/armeabi-v7a/bin/libggml-base.so"
+      ]
+    },
+    "whisper::@026db8a8bd21830426f8": {
+      "artifactName": "whisper",
+      "abi": "armeabi-v7a",
+      "output": "/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/armeabi-v7a/bin/libwhisper.so",
+      "runtimeFiles": [
+        "/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/armeabi-v7a/bin/libggml.so",
+        "/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/armeabi-v7a/bin/libggml-cpu.so",
+        "/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/armeabi-v7a/bin/libggml-base.so"
+      ]
+    },
+    "parakeet::@026db8a8bd21830426f8": {
+      "artifactName": "parakeet",
+      "abi": "armeabi-v7a",
+      "output": "/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/armeabi-v7a/bin/libparakeet.so",
+      "runtimeFiles": [
+        "/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/armeabi-v7a/bin/libggml.so",
+        "/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/armeabi-v7a/bin/libggml-cpu.so",
+        "/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/armeabi-v7a/bin/libggml-base.so"
+      ]
+    },
+    "ggml-cpu::@6dbc1595fb18bdf7ea1f": {
+      "artifactName": "ggml-cpu",
+      "abi": "armeabi-v7a",
+      "output": "/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/armeabi-v7a/bin/libggml-cpu.so",
+      "runtimeFiles": [
+        "/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/armeabi-v7a/bin/libggml-base.so"
+      ]
+    },
+    "ggml-base::@6dbc1595fb18bdf7ea1f": {
+      "artifactName": "ggml-base",
+      "abi": "armeabi-v7a",
+      "output": "/workspaces/Voice_EXApp/app/.cxx/RelWithDebInfo/2w3s5vo4/armeabi-v7a/bin/libggml-base.so",
+      "runtimeFiles": []
+    }
+  }
+}
