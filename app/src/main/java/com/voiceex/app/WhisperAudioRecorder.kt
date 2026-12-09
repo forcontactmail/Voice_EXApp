@@ -9,6 +9,9 @@ import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.math.sqrt
 
 private const val WHISPER_SAMPLE_RATE = 16_000
+internal const val WHISPER_MIN_SPEECH_DURATION_MILLIS = 250L
+internal const val WHISPER_SPEECH_RMS_THRESHOLD = 600.0
+private const val WHISPER_DIAGNOSTICS_TAG = "VoiceExWhisperDiag"
 
 internal class WhisperAudioRecorder(
     private val endOfSpeechSilenceMillis: Long,
@@ -62,13 +65,19 @@ internal class WhisperAudioRecorder(
             val buffer = ShortArray((minimumBuffer / 2).coerceAtLeast(512))
             val samples = ArrayList<Short>(WHISPER_SAMPLE_RATE * MAX_RECORDING_SECONDS)
             var speechDetected = false
+            var speechCandidateSamples = 0
+            var speechStartIndex = -1
+            var speechEndIndex = -1
             var silenceSamples = 0
             var recordedSamples = 0
+            var maximumRms = 0.0
             val requiredSilenceSamples = whisperSilenceDurationSamples(endOfSpeechSilenceMillis)
+            val minimumSpeechSamples = whisperSpeechDurationSamples(WHISPER_MIN_SPEECH_DURATION_MILLIS)
 
             while (!cancelled.get() && recordedSamples < WHISPER_SAMPLE_RATE * MAX_RECORDING_SECONDS) {
                 val count = activeRecorder.read(buffer, 0, buffer.size)
                 check(count > 0) { "Could not read audio from the microphone." }
+                val chunkStartIndex = samples.size
                 var squareSum = 0.0
                 for (index in 0 until count) {
                     val sample = buffer[index]
@@ -77,20 +86,47 @@ internal class WhisperAudioRecorder(
                 }
                 recordedSamples += count
                 val rms = sqrt(squareSum / count)
-                if (rms >= SPEECH_RMS_THRESHOLD) {
-                    speechDetected = true
-                    silenceSamples = 0
+                maximumRms = maxOf(maximumRms, rms)
+                if (rms >= WHISPER_SPEECH_RMS_THRESHOLD) {
+                    speechEndIndex = samples.size
+                    if (!speechDetected) {
+                        if (speechCandidateSamples == 0) speechStartIndex = chunkStartIndex
+                        speechCandidateSamples = whisperSpeechRunSamples(speechCandidateSamples, rms, count)
+                        if (speechCandidateSamples >= minimumSpeechSamples) {
+                            speechDetected = true
+                            silenceSamples = 0
+                            android.util.Log.d(
+                                WHISPER_DIAGNOSTICS_TAG,
+                                "phase=voice_detected durationMs=${speechCandidateSamples * 1000L / WHISPER_SAMPLE_RATE} rms=$rms",
+                            )
+                        }
+                    } else {
+                        silenceSamples = 0
+                    }
                 } else if (speechDetected) {
                     silenceSamples += count
                     if (silenceSamples >= requiredSilenceSamples) break
-                } else if (recordedSamples >= WHISPER_SAMPLE_RATE * NO_SPEECH_TIMEOUT_SECONDS) {
-                    throw IllegalStateException("No speech detected. Listening again...")
+                } else {
+                    speechCandidateSamples = whisperSpeechRunSamples(speechCandidateSamples, rms, count)
+                    speechStartIndex = -1
+                    speechEndIndex = -1
+                    if (recordedSamples >= WHISPER_SAMPLE_RATE * NO_SPEECH_TIMEOUT_SECONDS) {
+                        android.util.Log.d(
+                            WHISPER_DIAGNOSTICS_TAG,
+                            "phase=no_speech_timeout durationMs=${recordedSamples * 1000L / WHISPER_SAMPLE_RATE} maxRms=$maximumRms threshold=$WHISPER_SPEECH_RMS_THRESHOLD",
+                        )
+                        throw IllegalStateException("No speech detected. Listening again...")
+                    }
                 }
             }
 
             if (!cancelled.get()) {
                 check(speechDetected) { "No speech detected. Listening again..." }
-                onRecorded(FloatArray(samples.size) { samples[it] / Short.MAX_VALUE.toFloat() })
+                check(speechStartIndex >= 0 && speechEndIndex > speechStartIndex) {
+                    "Could not locate the recorded speech."
+                }
+                val speechSamples = samples.subList(speechStartIndex, speechEndIndex)
+                onRecorded(FloatArray(speechSamples.size) { speechSamples[it] / Short.MAX_VALUE.toFloat() })
             }
         } catch (error: Exception) {
             if (!cancelled.get()) {
@@ -112,8 +148,21 @@ internal class WhisperAudioRecorder(
     companion object {
         private const val MAX_RECORDING_SECONDS = 12
         private const val NO_SPEECH_TIMEOUT_SECONDS = 5
-        private const val SPEECH_RMS_THRESHOLD = 600.0
     }
+}
+
+internal fun whisperSpeechDurationSamples(durationMillis: Long): Int =
+    (durationMillis.coerceAtLeast(0L) * WHISPER_SAMPLE_RATE / 1_000L)
+        .coerceAtMost(Int.MAX_VALUE.toLong())
+        .toInt()
+
+internal fun whisperSpeechRunSamples(
+    currentRunSamples: Int,
+    rms: Double,
+    sampleCount: Int,
+): Int {
+    require(sampleCount > 0) { "Audio sample count must be positive." }
+    return if (rms >= WHISPER_SPEECH_RMS_THRESHOLD) currentRunSamples + sampleCount else 0
 }
 
 internal fun whisperSilenceDurationSamples(silenceMillis: Long): Int =
