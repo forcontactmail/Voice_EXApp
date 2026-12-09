@@ -1,14 +1,59 @@
 #include <jni.h>
+#include <algorithm>
+#include <atomic>
 #include <string>
+#include <thread>
 
 #include "whisper.h"
 
 namespace {
 
+std::atomic<jlong> cancelledAttemptId{0};
+
 void throwIllegalState(JNIEnv *env, const char *message) {
     jclass exceptionClass = env->FindClass("java/lang/IllegalStateException");
     if (exceptionClass != nullptr) {
         env->ThrowNew(exceptionClass, message);
+    }
+}
+
+struct ProgressCallbackData {
+    JavaVM *javaVm;
+    jobject listener;
+    jmethodID onProgress;
+    jlong attemptId;
+};
+
+bool shouldAbort(void *userData) {
+    const auto *callbackData = static_cast<ProgressCallbackData *>(userData);
+    return cancelledAttemptId.load(std::memory_order_relaxed) == callbackData->attemptId;
+}
+
+void reportProgress(
+    whisper_context *,
+    whisper_state *,
+    int progress,
+    void *userData
+) {
+    auto *callbackData = static_cast<ProgressCallbackData *>(userData);
+    JNIEnv *env = nullptr;
+    bool attachedHere = false;
+    const jint envStatus = callbackData->javaVm->GetEnv(
+        reinterpret_cast<void **>(&env),
+        JNI_VERSION_1_6
+    );
+    if (envStatus == JNI_EDETACHED) {
+        if (callbackData->javaVm->AttachCurrentThread(&env, nullptr) != JNI_OK) {
+            return;
+        }
+        attachedHere = true;
+    } else if (envStatus != JNI_OK) {
+        return;
+    }
+
+    env->CallVoidMethod(callbackData->listener, callbackData->onProgress, progress);
+    if (attachedHere) {
+        callbackData->javaVm->DetachCurrentThread();
     }
 }
 
@@ -44,14 +89,25 @@ Java_com_voiceex_app_WhisperEngine_nativeFreeModel(
     }
 }
 
+extern "C" JNIEXPORT void JNICALL
+Java_com_voiceex_app_WhisperEngine_nativeCancelTranscription(
+    JNIEnv *,
+    jobject,
+    jlong attemptId
+) {
+    cancelledAttemptId.store(attemptId, std::memory_order_relaxed);
+}
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_voiceex_app_WhisperEngine_nativeTranscribe(
     JNIEnv *env,
     jobject,
     jlong contextPtr,
+    jlong attemptId,
     jfloatArray audioData,
     jstring language,
-    jstring initialPrompt
+    jstring initialPrompt,
+    jobject progressListener
 ) {
     auto *context = reinterpret_cast<whisper_context *>(contextPtr);
     if (context == nullptr || audioData == nullptr) {
@@ -79,6 +135,29 @@ Java_com_voiceex_app_WhisperEngine_nativeTranscribe(
         return nullptr;
     }
 
+    jclass listenerClass = env->GetObjectClass(progressListener);
+    jmethodID onProgress = listenerClass == nullptr
+        ? nullptr
+        : env->GetMethodID(listenerClass, "onProgress", "(I)V");
+    if (listenerClass != nullptr) {
+        env->DeleteLocalRef(listenerClass);
+    }
+    JavaVM *javaVm = nullptr;
+    if (onProgress == nullptr || env->GetJavaVM(&javaVm) != JNI_OK) {
+        env->ReleaseFloatArrayElements(audioData, audio, JNI_ABORT);
+        env->ReleaseStringUTFChars(language, languageChars);
+        env->ReleaseStringUTFChars(initialPrompt, promptChars);
+        return nullptr;
+    }
+    jobject listenerGlobal = env->NewGlobalRef(progressListener);
+    if (listenerGlobal == nullptr) {
+        env->ReleaseFloatArrayElements(audioData, audio, JNI_ABORT);
+        env->ReleaseStringUTFChars(language, languageChars);
+        env->ReleaseStringUTFChars(initialPrompt, promptChars);
+        return nullptr;
+    }
+
+    ProgressCallbackData callbackData{javaVm, listenerGlobal, onProgress, attemptId};
     whisper_full_params params = whisper_full_default_params(WHISPER_SAMPLING_GREEDY);
     params.print_realtime = false;
     params.print_progress = false;
@@ -89,9 +168,14 @@ Java_com_voiceex_app_WhisperEngine_nativeTranscribe(
     params.initial_prompt = promptChars;
     params.no_context = true;
     params.single_segment = false;
-    params.n_threads = 4;
+    params.n_threads = std::max(1, std::min(4, static_cast<int>(std::thread::hardware_concurrency())));
+    params.progress_callback = reportProgress;
+    params.progress_callback_user_data = &callbackData;
+    params.abort_callback = shouldAbort;
+    params.abort_callback_user_data = &callbackData;
 
     const int result = whisper_full(context, params, audio, audioLength);
+    env->DeleteGlobalRef(listenerGlobal);
     env->ReleaseFloatArrayElements(audioData, audio, JNI_ABORT);
     env->ReleaseStringUTFChars(language, languageChars);
     env->ReleaseStringUTFChars(initialPrompt, promptChars);
