@@ -70,8 +70,8 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
                 HIERARHY_ID INTEGER REFERENCES HIERARHY(ID),
                 ACTIVE INTEGER NOT NULL DEFAULT 1,
                 FREQUENCY INTEGER NOT NULL DEFAULT 0,
-                ERROR_COUNT INTEGER NOT NULL DEFAULT 0,
-                ERROR_COUNT_PASSIVE INTEGER NOT NULL DEFAULT 0
+                ERROR_COUNT INTEGER NOT NULL DEFAULT $UNANSWERED_ERROR_COUNT,
+                ERROR_COUNT_PASSIVE INTEGER NOT NULL DEFAULT $UNANSWERED_ERROR_COUNT
             )
             """.trimIndent(),
         )
@@ -138,7 +138,22 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
             migrateFrequencyAndSessionQuestions(db)
         }
         if (oldVersion < 7) {
-            db.execSQL("ALTER TABLE QUESTIONS ADD COLUMN ERROR_COUNT_PASSIVE INTEGER NOT NULL DEFAULT 0")
+            db.execSQL(
+                "ALTER TABLE QUESTIONS ADD COLUMN ERROR_COUNT_PASSIVE INTEGER NOT NULL DEFAULT $UNANSWERED_ERROR_COUNT",
+            )
+        }
+        if (oldVersion < 8) {
+            db.execSQL(
+                """
+                UPDATE QUESTIONS
+                SET ERROR_COUNT = $UNANSWERED_ERROR_COUNT,
+                    ERROR_COUNT_PASSIVE = $UNANSWERED_ERROR_COUNT
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM SESSION_QUESTIONS
+                    WHERE SESSION_QUESTIONS.QUESTION_ID = QUESTIONS.ID
+                )
+                """.trimIndent(),
+            )
         }
     }
 
@@ -338,10 +353,15 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
         val placeholders = hierarchyIds.joinToString(",") { "?" }
         val passiveIds = passiveHierarchyIds.filter { it in hierarchyIds }.distinct()
         val errorOrder = if (passiveIds.isEmpty()) {
-            "ERROR_COUNT"
+            "CASE WHEN ERROR_COUNT = $UNANSWERED_ERROR_COUNT THEN 0 ELSE ERROR_COUNT END"
         } else {
             val passivePlaceholders = passiveIds.joinToString(",") { "?" }
-            "CASE WHEN HIERARHY_ID IN ($passivePlaceholders) THEN ERROR_COUNT_PASSIVE ELSE ERROR_COUNT END"
+            """
+            CASE WHEN HIERARHY_ID IN ($passivePlaceholders)
+                THEN CASE WHEN ERROR_COUNT_PASSIVE = $UNANSWERED_ERROR_COUNT THEN 0 ELSE ERROR_COUNT_PASSIVE END
+                ELSE CASE WHEN ERROR_COUNT = $UNANSWERED_ERROR_COUNT THEN 0 ELSE ERROR_COUNT END
+            END
+            """.trimIndent()
         }
         val arguments = passiveIds.map(Long::toString) + hierarchyIds.map(Long::toString)
         return readableDatabase.rawQuery(
@@ -405,17 +425,19 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
             cursor.getInt(0)
         }
 
-    fun countWordsMeetingConfidence(
+    fun countEntriesMeetingConfidence(
         hierarchyId: Long,
         passive: Boolean,
+        words: Boolean,
         confidence: Int,
     ): Int {
         require(confidence in -10..10) { "Confidence must be between -10 and 10." }
         val errorColumn = if (passive) "ERROR_COUNT_PASSIVE" else "ERROR_COUNT"
+        val wordFilter = if (words) "IS_WORD = 1" else "IS_WORD = 0"
         return readableDatabase.rawQuery(
             """
             SELECT COUNT(*) FROM QUESTIONS
-            WHERE ACTIVE = 1 AND IS_WORD = 1 AND HIERARHY_ID = ?
+            WHERE ACTIVE = 1 AND $wordFilter AND HIERARHY_ID = ?
                 AND $errorColumn < ?
             """.trimIndent(),
             arrayOf(hierarchyId.toString(), confidence.toString()),
@@ -543,12 +565,18 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
                 }
                 val insertedId = db.insertOrThrow("SESSION_QUESTIONS", null, values)
                 val errorColumn = if (passiveDirection) "ERROR_COUNT_PASSIVE" else "ERROR_COUNT"
+                val errorIncrement =
+                    errorCountIncrementForMistake(mistakeMultiplier, firstWrongAttempt = true)
                 db.execSQL(
-                    "UPDATE QUESTIONS SET $errorColumn = $errorColumn + ? WHERE ID = ?",
-                    arrayOf<Any>(
-                        errorCountIncrementForMistake(mistakeMultiplier, firstWrongAttempt = true),
-                        questionId,
-                    ),
+                    """
+                    UPDATE QUESTIONS
+                    SET $errorColumn = CASE
+                        WHEN $errorColumn = $UNANSWERED_ERROR_COUNT THEN ?
+                        ELSE $errorColumn + ?
+                    END
+                    WHERE ID = ?
+                    """.trimIndent(),
+                    arrayOf<Any>(errorIncrement, errorIncrement, questionId),
                 )
                 insertedId
             }
@@ -598,13 +626,18 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
                 firstTry = true
             }
             val errorAdjustment = errorCountAdjustmentForCorrectAnswer(firstTry, isWorkingOnMistakes)
-            if (errorAdjustment != 0) {
-                val errorColumn = if (passiveDirection) "ERROR_COUNT_PASSIVE" else "ERROR_COUNT"
-                db.execSQL(
-                    "UPDATE QUESTIONS SET $errorColumn = $errorColumn + ? WHERE ID = ?",
-                    arrayOf<Any>(errorAdjustment, questionId),
-                )
-            }
+            val errorColumn = if (passiveDirection) "ERROR_COUNT_PASSIVE" else "ERROR_COUNT"
+            db.execSQL(
+                """
+                UPDATE QUESTIONS
+                SET $errorColumn = CASE
+                    WHEN $errorColumn = $UNANSWERED_ERROR_COUNT THEN 0
+                    ELSE $errorColumn
+                END + ?
+                WHERE ID = ?
+                """.trimIndent(),
+                arrayOf<Any>(errorAdjustment, questionId),
+            )
             db.setTransactionSuccessful()
             return rowId
         } finally {
@@ -839,6 +872,7 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
 
     companion object {
         private const val DATABASE_NAME = "voice_practice.db"
-        private const val DATABASE_VERSION = 7
+        const val UNANSWERED_ERROR_COUNT = 999_999_999
+        private const val DATABASE_VERSION = 8
     }
 }

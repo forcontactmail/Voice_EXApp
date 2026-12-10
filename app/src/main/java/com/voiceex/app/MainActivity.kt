@@ -226,6 +226,7 @@ private data class PracticeUiState(
     val historyDetailTitle: String = "",
     val historyStatus: String = "",
     val dictionaryStatus: String = "",
+    val reportDictionaryAssetPaths: Map<String, String> = emptyMap(),
     val assetHierarchy: List<HierarchyNode> = emptyList(),
 ) {
     val activeQuestionCount: Int
@@ -349,6 +350,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
         loadSavedOfflineRecognition()
         loadSavedWhisperSettings()
         loadSavedVoskSettings()
+        loadSavedReportDictionaries()
         loadSavedSegmentedRecognition()
         loadSavedRecognitionCompleteSilence()
         LibVosk.setLogLevel(VoskLogLevel.WARNINGS)
@@ -398,6 +400,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                             onMistakeThresholdChange = ::saveMistakeThreshold,
                             onOpenHistory = ::loadHistory,
                             onLoadWordReportCount = ::loadWordReportCount,
+                            onSelectReportDictionary = ::saveReportDictionary,
                             onLoadDictionaryQuestionIds = ::loadDictionaryQuestionIds,
                             onLoadDictionaryQuestion = { questionId -> practiceDatabase.loadQuestion(questionId) },
                             onSaveDictionaryQuestion = ::saveDictionaryQuestion,
@@ -645,6 +648,25 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 else -> "Модель Vosk будет скачана при первом запуске режима."
             },
         )
+    }
+
+    private fun loadSavedReportDictionaries() {
+        val preferences = getPreferences(MODE_PRIVATE)
+        uiState = uiState.copy(
+            reportDictionaryAssetPaths = WordCefrReport.entries.mapNotNull { report ->
+                preferences.getString(report.dictionaryPreferenceKey, null)
+                    ?.let { report.name to it }
+            }.toMap(),
+        )
+    }
+
+    private fun saveReportDictionary(report: WordCefrReport, assetPath: String) {
+        getPreferences(MODE_PRIVATE).edit()
+            .putString(report.dictionaryPreferenceKey, assetPath)
+            .apply()
+        updateState {
+            copy(reportDictionaryAssetPaths = reportDictionaryAssetPaths + (report.name to assetPath))
+        }
     }
 
     private fun saveWhisperRecognition(enabled: Boolean) {
@@ -3376,8 +3398,12 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 } == true,
         )
 
-    private fun loadWordReportCount(hierarchyId: Long, passive: Boolean, confidence: Int): Int =
-        practiceDatabase.countWordsMeetingConfidence(hierarchyId, passive, confidence)
+    private fun loadWordReportCount(
+        hierarchyId: Long,
+        passive: Boolean,
+        words: Boolean,
+        confidence: Int,
+    ): Int = practiceDatabase.countEntriesMeetingConfidence(hierarchyId, passive, words, confidence)
 
     private fun loadHistory() {
         runCatching { practiceDatabase.loadHistory() }
@@ -3528,7 +3554,8 @@ private fun VoicePracticeScreen(
     onMistakeRepetitionsChange: (Int) -> Unit,
     onMistakeThresholdChange: (Int) -> Unit,
     onOpenHistory: () -> Unit,
-    onLoadWordReportCount: (Long, Boolean, Int) -> Int,
+    onLoadWordReportCount: (Long, Boolean, Boolean, Int) -> Int,
+    onSelectReportDictionary: (WordCefrReport, String) -> Unit,
     onLoadDictionaryQuestionIds: (Long) -> List<Long>,
     onLoadDictionaryQuestion: (Long) -> Phrase?,
     onSaveDictionaryQuestion: (String, Long, Long?, String, String, String, Int, Boolean) -> Boolean,
@@ -4146,7 +4173,9 @@ private fun VoicePracticeScreen(
             WordCefrReportsScreen(
                 report = selectedWordReport,
                 dictionaries = allAssetFiles(state.assetHierarchy),
+                savedDictionaries = state.reportDictionaryAssetPaths,
                 onSelectReport = { selectedWordReport = it },
+                onSelectDictionary = onSelectReportDictionary,
                 onLoadWordCount = onLoadWordReportCount,
             )
         } else {
@@ -4362,8 +4391,10 @@ private fun VoicePracticeScreen(
 private fun WordCefrReportsScreen(
     report: WordCefrReport?,
     dictionaries: List<HierarchyNode>,
+    savedDictionaries: Map<String, String>,
     onSelectReport: (WordCefrReport) -> Unit,
-    onLoadWordCount: (Long, Boolean, Int) -> Int,
+    onSelectDictionary: (WordCefrReport, String) -> Unit,
+    onLoadWordCount: (Long, Boolean, Boolean, Int) -> Int,
 ) {
     if (report == null) {
         Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -4382,8 +4413,12 @@ private fun WordCefrReportsScreen(
     }
 
     val dictionaryOptions = remember(dictionaries) { dictionaries.filter { it.isFile && it.id != null } }
-    var selectedHierarchyId by remember(report) {
-        mutableStateOf(dictionaryOptions.firstOrNull()?.id)
+    var selectedHierarchyId by remember(report, dictionaryOptions, savedDictionaries) {
+        val savedAssetPath = savedDictionaries[report.name]
+        mutableStateOf(
+            dictionaryOptions.firstOrNull { it.assetPath == savedAssetPath }?.id
+                ?: dictionaryOptions.firstOrNull()?.id,
+        )
     }
     var confidence by remember(report) { mutableStateOf(0) }
     var dictionaryMenuExpanded by remember { mutableStateOf(false) }
@@ -4394,7 +4429,7 @@ private fun WordCefrReportsScreen(
         val hierarchyId = selectedHierarchyId ?: return@LaunchedEffect
         try {
             wordCount = withContext(Dispatchers.IO) {
-                onLoadWordCount(hierarchyId, report.passive, confidence)
+                onLoadWordCount(hierarchyId, report.passive, report.words, confidence)
             }
         } catch (error: Exception) {
             loadError = "Could not load report: ${error.message ?: error.javaClass.simpleName}"
@@ -4431,6 +4466,7 @@ private fun WordCefrReportsScreen(
                         text = { Text(dictionary.assetPath) },
                         onClick = {
                             selectedHierarchyId = dictionary.id
+                            onSelectDictionary(report, dictionary.assetPath)
                             dictionaryMenuExpanded = false
                         },
                     )
@@ -4446,7 +4482,8 @@ private fun WordCefrReportsScreen(
             steps = 19,
         )
         Text(
-            "Counts words with ${if (report.passive) "ERROR_COUNT_PASSIVE" else "ERROR_COUNT"} below $confidence.",
+            "Counts ${if (report.words) "words" else "phrases"} with " +
+                "${if (report.passive) "ERROR_COUNT_PASSIVE" else "ERROR_COUNT"} below $confidence.",
             color = Muted,
             fontSize = 11.sp,
         )
@@ -4460,7 +4497,7 @@ private fun WordCefrReportsScreen(
 }
 
 @Composable
-private fun WordCefrChart(report: WordCefrReport, wordCount: Int) {
+private fun WordCefrChart(report: WordCefrReport, entryCount: Int) {
     val chartColors = listOf(
         Color(0xFF66BB6A),
         Color(0xFF9CCC65),
@@ -4471,7 +4508,7 @@ private fun WordCefrChart(report: WordCefrReport, wordCount: Int) {
     val maximum = report.thresholds.last()
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Text(
-            "$wordCount words · estimated level ${report.levelFor(wordCount)}",
+            "$entryCount ${if (report.words) "words" else "phrases"} · estimated level ${report.levelFor(entryCount)}",
             color = Ink,
             fontSize = 18.sp,
             fontWeight = FontWeight.SemiBold,
@@ -4497,7 +4534,7 @@ private fun WordCefrChart(report: WordCefrReport, wordCount: Int) {
                     )
                 }
             }
-            val markerX = (wordCount.toFloat() / maximum).coerceIn(0f, 1f) * size.width
+            val markerX = (entryCount.toFloat() / maximum).coerceIn(0f, 1f) * size.width
             drawLine(
                 color = Ink,
                 start = androidx.compose.ui.geometry.Offset(markerX, 0f),
@@ -4519,9 +4556,9 @@ private fun WordCefrChart(report: WordCefrReport, wordCount: Int) {
                 }
             }
         }
-        if (wordCount > maximum) {
+        if (entryCount > maximum) {
             Text(
-                "${wordCount - maximum} words above the C1 range (C2+).",
+                "${entryCount - maximum} ${if (report.words) "words" else "phrases"} above the C1 range (C2+).",
                 color = GreenDark,
                 fontSize = 12.sp,
             )
@@ -5154,8 +5191,11 @@ private fun AssetDictionaryQuestionRow(
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        "Frequency ${loadedQuestion.frequency} · Errors ${loadedQuestion.errorCount} · " +
-                            "Passive errors ${loadedQuestion.passiveErrorCount} · ${loadedQuestion.cefr}",
+                        "Frequency ${loadedQuestion.frequency} · Errors " +
+                            "${loadedQuestion.errorCount.takeUnless { it == PracticeDatabase.UNANSWERED_ERROR_COUNT } ?: "—"} · " +
+                            "Passive errors " +
+                            "${loadedQuestion.passiveErrorCount.takeUnless { it == PracticeDatabase.UNANSWERED_ERROR_COUNT } ?: "—"} · " +
+                            loadedQuestion.cefr,
                         color = GreenDark,
                         fontSize = 12.sp,
                     )
