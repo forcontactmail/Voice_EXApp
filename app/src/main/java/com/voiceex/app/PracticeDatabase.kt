@@ -70,7 +70,8 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
                 HIERARHY_ID INTEGER REFERENCES HIERARHY(ID),
                 ACTIVE INTEGER NOT NULL DEFAULT 1,
                 FREQUENCY INTEGER NOT NULL DEFAULT 0,
-                ERROR_COUNT INTEGER NOT NULL DEFAULT 0
+                ERROR_COUNT INTEGER NOT NULL DEFAULT 0,
+                ERROR_COUNT_PASSIVE INTEGER NOT NULL DEFAULT 0
             )
             """.trimIndent(),
         )
@@ -135,6 +136,9 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
         }
         if (oldVersion < 6) {
             migrateFrequencyAndSessionQuestions(db)
+        }
+        if (oldVersion < 7) {
+            db.execSQL("ALTER TABLE QUESTIONS ADD COLUMN ERROR_COUNT_PASSIVE INTEGER NOT NULL DEFAULT 0")
         }
     }
 
@@ -326,16 +330,27 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
         }
     }
 
-    fun loadQuestionIdsForHierarchies(hierarchyIds: List<Long>): List<Long> {
+    fun loadQuestionIdsForHierarchies(
+        hierarchyIds: List<Long>,
+        passiveHierarchyIds: List<Long> = emptyList(),
+    ): List<Long> {
         if (hierarchyIds.isEmpty()) return emptyList()
         val placeholders = hierarchyIds.joinToString(",") { "?" }
+        val passiveIds = passiveHierarchyIds.filter { it in hierarchyIds }.distinct()
+        val errorOrder = if (passiveIds.isEmpty()) {
+            "ERROR_COUNT"
+        } else {
+            val passivePlaceholders = passiveIds.joinToString(",") { "?" }
+            "CASE WHEN HIERARHY_ID IN ($passivePlaceholders) THEN ERROR_COUNT_PASSIVE ELSE ERROR_COUNT END"
+        }
+        val arguments = passiveIds.map(Long::toString) + hierarchyIds.map(Long::toString)
         return readableDatabase.rawQuery(
             """
             SELECT ID FROM QUESTIONS
             WHERE ACTIVE = 1 AND HIERARHY_ID IN ($placeholders)
-            ORDER BY ERROR_COUNT DESC, FREQUENCY DESC, ID ASC
+            ORDER BY $errorOrder DESC, FREQUENCY DESC, ID ASC
             """.trimIndent(),
-            hierarchyIds.map(Long::toString).toTypedArray(),
+            arguments.toTypedArray(),
         ).use { cursor ->
             buildList {
                 while (cursor.moveToNext()) add(cursor.getLong(0))
@@ -343,15 +358,18 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
         }
     }
 
-    fun loadQuestionIdsForHierarchy(hierarchyId: Long): List<Long> =
-        loadQuestionIdsForHierarchies(listOf(hierarchyId))
+    fun loadQuestionIdsForHierarchy(hierarchyId: Long, passive: Boolean = false): List<Long> =
+        loadQuestionIdsForHierarchies(
+            hierarchyIds = listOf(hierarchyId),
+            passiveHierarchyIds = if (passive) listOf(hierarchyId) else emptyList(),
+        )
 
     fun loadQuestion(questionId: Long): Phrase? =
         readableDatabase.query(
             "QUESTIONS",
             arrayOf(
                 "ID", "QTEXT", "TRANSLATION", "ACCEPTED_TRANSLATIONS", "CEFR",
-                "IS_WORD", "FREQUENCY", "ERROR_COUNT", "HIERARHY_ID",
+                "IS_WORD", "FREQUENCY", "ERROR_COUNT", "ERROR_COUNT_PASSIVE", "HIERARHY_ID",
             ),
             "ID = ?",
             arrayOf(questionId.toString()),
@@ -372,7 +390,8 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
                     isWord = cursor.getInt(5) != 0,
                     frequency = cursor.getInt(6),
                     errorCount = cursor.getInt(7),
-                    hierarchyId = cursor.getLong(8).takeUnless { cursor.isNull(8) },
+                    passiveErrorCount = cursor.getInt(8),
+                    hierarchyId = cursor.getLong(9).takeUnless { cursor.isNull(9) },
                 )
             }
         }
@@ -385,6 +404,26 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
             check(cursor.moveToFirst()) { "Could not count questions for hierarchy $hierarchyId." }
             cursor.getInt(0)
         }
+
+    fun countWordsMeetingConfidence(
+        hierarchyId: Long,
+        passive: Boolean,
+        confidence: Int,
+    ): Int {
+        require(confidence in -10..10) { "Confidence must be between -10 and 10." }
+        val errorColumn = if (passive) "ERROR_COUNT_PASSIVE" else "ERROR_COUNT"
+        return readableDatabase.rawQuery(
+            """
+            SELECT COUNT(*) FROM QUESTIONS
+            WHERE ACTIVE = 1 AND IS_WORD = 1 AND HIERARHY_ID = ?
+                AND $errorColumn < ?
+            """.trimIndent(),
+            arrayOf(hierarchyId.toString(), confidence.toString()),
+        ).use { cursor ->
+            check(cursor.moveToFirst()) { "Could not count report words for dictionary $hierarchyId." }
+            cursor.getInt(0)
+        }
+    }
 
     fun hasQuestionsForHierarchy(hierarchyId: Long): Boolean =
         readableDatabase.query(
@@ -484,6 +523,7 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
         questionId: Long,
         sessionQuestionId: Long?,
         mistakeMultiplier: Int,
+        passiveDirection: Boolean = false,
     ): Long {
         require(mistakeMultiplier in 0..10) { "Mistake multiplier must be between 0 and 10." }
         val db = writableDatabase
@@ -502,8 +542,9 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
                     put("TIPS_COUNT", 1)
                 }
                 val insertedId = db.insertOrThrow("SESSION_QUESTIONS", null, values)
+                val errorColumn = if (passiveDirection) "ERROR_COUNT_PASSIVE" else "ERROR_COUNT"
                 db.execSQL(
-                    "UPDATE QUESTIONS SET ERROR_COUNT = ERROR_COUNT + ? WHERE ID = ?",
+                    "UPDATE QUESTIONS SET $errorColumn = $errorColumn + ? WHERE ID = ?",
                     arrayOf<Any>(
                         errorCountIncrementForMistake(mistakeMultiplier, firstWrongAttempt = true),
                         questionId,
@@ -523,6 +564,7 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
         questionId: Long,
         sessionQuestionId: Long?,
         isWorkingOnMistakes: Boolean,
+        passiveDirection: Boolean = false,
     ): Long {
         val db = writableDatabase
         db.beginTransaction()
@@ -557,8 +599,9 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
             }
             val errorAdjustment = errorCountAdjustmentForCorrectAnswer(firstTry, isWorkingOnMistakes)
             if (errorAdjustment != 0) {
+                val errorColumn = if (passiveDirection) "ERROR_COUNT_PASSIVE" else "ERROR_COUNT"
                 db.execSQL(
-                    "UPDATE QUESTIONS SET ERROR_COUNT = ERROR_COUNT + ? WHERE ID = ?",
+                    "UPDATE QUESTIONS SET $errorColumn = $errorColumn + ? WHERE ID = ?",
                     arrayOf<Any>(errorAdjustment, questionId),
                 )
             }
@@ -796,6 +839,6 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
 
     companion object {
         private const val DATABASE_NAME = "voice_practice.db"
-        private const val DATABASE_VERSION = 6
+        private const val DATABASE_VERSION = 7
     }
 }

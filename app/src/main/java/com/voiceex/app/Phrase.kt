@@ -12,6 +12,7 @@ data class Phrase(
     val isWord: Boolean = false,
     val frequency: Int = 0,
     val errorCount: Int = 0,
+    val passiveErrorCount: Int = 0,
     val hierarchyId: Long? = null,
     val assetPath: String = "",
     val promptLanguageCode: String = "RU",
@@ -41,6 +42,10 @@ fun Phrase.withDirectionReversed(
         answerLanguageCode = primaryCode,
     )
 }
+
+fun isPassiveRecognitionDirection(phrase: Phrase): Boolean =
+    phrase.promptLanguageCode.uppercase(Locale.US) in setOf("EN", "DE") &&
+        phrase.answerLanguageCode.equals("RU", ignoreCase = true)
 
 fun questionsFromSelectedAssets(
     assetQuestions: Map<String, List<Phrase>>,

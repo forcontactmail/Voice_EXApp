@@ -1,4 +1,4 @@
--- Schema for voice_practice.db (PracticeDatabase DATABASE_VERSION = 6).
+-- Schema for voice_practice.db (PracticeDatabase DATABASE_VERSION = 7).
 -- The app enables foreign-key enforcement when opening the database.
 
 PRAGMA foreign_keys = ON;
@@ -19,7 +19,8 @@ CREATE TABLE QUESTIONS (
     HIERARHY_ID INTEGER REFERENCES HIERARHY(ID),
     ACTIVE INTEGER NOT NULL DEFAULT 1,
     FREQUENCY INTEGER NOT NULL DEFAULT 0,
-    ERROR_COUNT INTEGER NOT NULL DEFAULT 0
+    ERROR_COUNT INTEGER NOT NULL DEFAULT 0,
+    ERROR_COUNT_PASSIVE INTEGER NOT NULL DEFAULT 0
 );
 
 CREATE TABLE SESSIONS (
