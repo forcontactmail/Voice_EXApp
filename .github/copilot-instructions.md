@@ -1,40 +1,38 @@
-# Copilot instructions
+# Voice_EXApp project instructions
 
-## Build and verification
+## Project and commands
 
-The project is a single Android app module (`:app`). It uses JDK 21, Android SDK Platform 35, NDK 26.1.10909125, and CMake 3.22.1.
+- This is a single-module Android app (`:app`) using Kotlin, Jetpack Compose, SQLite, Android SpeechRecognizer/TTS, Vosk, and whisper.cpp.
+- The environment uses JDK 21, Android SDK Platform 35, NDK `26.1.10909125`, CMake `3.22.1`, and Kotlin/Java bytecode target 17.
+- The checked-in Gradle wrapper is not executable in this checkout. Invoke it through Bash:
+  - Full debug build: `bash gradlew :app:assembleDebug`
+  - JVM unit tests: `bash gradlew :app:testDebugUnitTest`
+  - Android lint: `bash gradlew :app:lintDebug`
+- Run a focused test class or method with JUnit's `--tests` filter:
+  - `bash gradlew :app:testDebugUnitTest --tests 'com.voiceex.app.PhraseTest'`
+  - `bash gradlew :app:testDebugUnitTest --tests 'com.voiceex.app.PhraseTest.parsesMultipleAcceptedTranslations'`
+- Prefer the smallest test command that covers the change. Use the JVM test task for pure Kotlin changes; use the debug build or lint only when Android/native resources or packaging are affected.
+- `assembleDebug` runs `prepareBundledWhisperModel`, downloads the multilingual Whisper Base model, and verifies SHA-1. Native builds fetch whisper.cpp through CMake FetchContent. A build or clean may therefore require network access unless outputs and sources are cached.
 
-The checked-in Gradle wrapper is not executable in this checkout, so invoke it through Bash:
+## Architecture and ownership
 
-```sh
-bash gradlew :app:assembleDebug
-bash gradlew :app:testDebugUnitTest
-bash gradlew :app:lintDebug
-```
+- `app/src/main/java/com/voiceex/app/MainActivity.kt` owns Compose UI, practice coordination, settings, Android speech recognition/TTS callbacks, and the Vosk/Whisper flows. Changes here must preserve the activity callback path and stale-attempt/state guards.
+- `app/src/main/java/com/voiceex/app/PracticeDatabase.kt` is the SQLite boundary for hierarchy, questions, sessions, history, and migrations. Keep database schema behavior in this class and update `docs/database-schema.sql` and `docs/database-schema-ER.png` when the documented schema changes.
+- `app/src/main/java/com/voiceex/app/Phrase.kt` is the platform-independent home for dictionary parsing/formatting, answer normalization, command parsing, question selection, CEFR helpers, and work-on-mistakes decisions.
+- Whisper spans `WhisperAudioRecorder.kt`, `WhisperEngine.kt`, `WhisperModelCatalog.kt`, `app/src/main/cpp/whisper_jni.cpp`, and `CMakeLists.txt`. Vosk spans `VoskEngine.kt`, `VoskModelCatalog.kt`, `VoskModelInstaller.kt`, and bundled assets. Native/model work must remain off the UI thread.
+- `VoicePracticeService.kt` manages the microphone foreground service. Keep service start/stop and notification behavior coordinated with the activity's recognizer and recorder lifecycle.
+- JVM unit tests are in `app/src/test/java/com/voiceex/app`; there is no instrumentation-test source set. Add focused JUnit tests beside the existing test class for parsing/matching/model helpers and practice rules.
 
-Run one test class or method with JUnit's `--tests` filter:
+## Repository-specific rules
 
-```sh
-bash gradlew :app:testDebugUnitTest --tests 'com.voiceex.app.PhraseTest'
-bash gradlew :app:testDebugUnitTest --tests 'com.voiceex.app.PhraseTest.parsesMultipleAcceptedTranslations'
-```
-
-Building runs `prepareBundledWhisperModel`, which downloads the multilingual Whisper Base model and checks its SHA-1 before packaging. Native builds also fetch whisper.cpp through CMake FetchContent. A build therefore requires network access unless the required outputs and sources are already cached.
-
-## Architecture
-
-- `MainActivity.kt` owns the Compose UI and most application coordination: practice state, dictionary selection/editing, Android speech recognition and text-to-speech callbacks, settings, and the optional Whisper flow. Recognition and model work cross between Android callbacks/background executors and the main thread; preserve attempt/state checks when changing asynchronous paths.
-- `PracticeDatabase.kt` is the SQLite persistence boundary. It owns the question, selected asset hierarchy, practice session, and history data and maintains schema upgrades. Keep database behavior and its versioned migrations together; `docs/database-schema.sql` and the ER diagram document the schema.
-- `Phrase.kt` contains the platform-independent question model and domain helpers: dictionary parsing/formatting, answer normalization, voice-command parsing, selection, and work-on-mistakes rules. This is the main home for logic that can be tested without Android.
-- Whisper is an optional local recognizer. `WhisperAudioRecorder.kt` captures mono 16 kHz audio, `WhisperEngine.kt` manages the model and JNI calls, and `app/src/main/cpp/whisper_jni.cpp` bridges to the whisper.cpp library configured by `CMakeLists.txt`. Model metadata and integrity checks live in `WhisperModelCatalog.kt`.
-- `VoicePracticeService.kt` is the microphone foreground service used during active practice. Keep its lifecycle and the activity's recognition/recording lifecycle coordinated.
-- JVM unit tests live in `app/src/test`; there is no instrumentation-test source set. Existing tests emphasize pure parsing, matching, recognition/model helpers, and practice rules.
-
-## Repository-specific conventions
-
-- Dictionary assets are parsed by content, not filename. Phrase rows are `prompt | accepted answer...` (or tab-separated); an optional leading integer is frequency. Word rows include a CEFR level (`A1`–`C2`), with optional frequency. Phrase rows may contain several accepted translations. Keep parser and formatter changes aligned with the actual asset formats and tests.
-- Dictionary files are imported into SQLite and tracked by asset hierarchy. Selection is persisted, only one study-language folder can be selected at once, and unchecking a file removes it from practice selection without deleting imported question rows. Do not equate asset selection with row existence or the `ACTIVE` field.
-- Database names and legacy spellings are part of the persisted schema. Preserve compatibility through `onUpgrade` migrations rather than renaming or reshaping existing tables in place.
-- Practice behavior depends on session-specific `TIPS_COUNT`, error ordering, and the work-on-mistakes multiplier/threshold. Keep pure decision logic in `Phrase.kt` and persistence updates in `PracticeDatabase.kt`.
-- Language direction and recognition locale are associated with the selected dictionary language/file; answer matching normalizes speech and accepts any configured translation. When changing this flow, keep prompt/answer languages, TTS voice, recognizer locale, and accepted translations in sync.
-- Keep bundled/downloaded Whisper model catalog metadata, file names, and SHA-1 checks consistent. Model loading is native and potentially expensive; do not move it onto the UI thread.
+- Detect dictionary format from content, never from filename. Phrase rows are `prompt | accepted answer...` or tab-separated; an optional leading integer is frequency. Word rows contain Russian word, translation, and CEFR level (`A1`-`C2`), with optional leading frequency.
+- Phrase rows may contain multiple accepted translations. Update parsing and formatting together and test all accepted translations.
+- Preserve BOM/UTF-16 decoding, quoted 50K data, frequency conversion, and CEFR parsing behavior in [Phrase.kt](../app/src/main/java/com/voiceex/app/Phrase.kt).
+- Dictionary assets are tracked by hierarchy. Selection is persisted separately from imported questions: unchecking a file removes it from practice selection without deleting its rows. Only one study-language folder may be selected. Do not equate `ACTIVE`, asset selection, or row existence.
+- Preserve legacy SQLite names and persisted spellings (`HIERARHY`, misspelled legacy columns, `TIPS_CONT`, and `WORD`) unless a migration explicitly converts compatibility data. Update `DATABASE_VERSION` and `onUpgrade` together. `UNANSWERED_ERROR_COUNT` is `999_999_999`; never silently replace it with zero.
+- Keep session behavior consistent: `TIPS_COUNT` determines first-try status, distinct mistake thresholds are session-specific, and one incorrect attempt per question in a session updates the active/passive error counters according to the current direction and multiplier.
+- Preserve work-on-mistakes rules in pure helpers in `Phrase.kt` and persistence in `PracticeDatabase.kt`. Changes to ordering or counters must include focused unit coverage.
+- Keep answer direction, prompt language, answer language, recognition locale, TTS voice, and accepted translations synchronized. Android recognition, Whisper, and Vosk are independent mutually exclusive modes.
+- Android callbacks, executors, and native results are asynchronous. Preserve attempt IDs and active/practice-state checks; do not process a stale Whisper, Vosk, SpeechRecognizer, or model-install result.
+- Keep model catalog metadata, asset file names, download URLs, and SHA-1 checks consistent. Do not add model binaries or large generated build/cached directories to source changes.
+- Use existing package names, Kotlin style, and JUnit 4 assertions. Avoid Android dependencies in pure domain tests.

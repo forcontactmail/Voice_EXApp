@@ -12,30 +12,32 @@ class WordCefrReportTest {
 
     @Test
     fun activeScaleUsesCumulativeLevelBoundaries() {
-        assertEquals("A1", WordCefrReport.WORDS_ACTIVE.levelFor(585))
-        assertEquals("A2", WordCefrReport.WORDS_ACTIVE.levelFor(586))
-        assertEquals("B1", WordCefrReport.WORDS_ACTIVE.levelFor(1_106))
-        assertEquals("B2", WordCefrReport.WORDS_ACTIVE.levelFor(1_561))
-        assertEquals("C1", WordCefrReport.WORDS_ACTIVE.levelFor(3_249))
-        assertEquals("C2+", WordCefrReport.WORDS_ACTIVE.levelFor(3_250))
+        assertEquals("A1", WordCefrReport.WORDS_ACTIVE.levelFor(500))
+        assertEquals("A2", WordCefrReport.WORDS_ACTIVE.levelFor(501))
+        assertEquals("B1", WordCefrReport.WORDS_ACTIVE.levelFor(1_800))
+        assertEquals("B2", WordCefrReport.WORDS_ACTIVE.levelFor(3_000))
+        assertEquals("C1", WordCefrReport.WORDS_ACTIVE.levelFor(5_000))
+        assertEquals("C2", WordCefrReport.WORDS_ACTIVE.levelFor(8_000))
+        assertEquals("C2+", WordCefrReport.WORDS_ACTIVE.levelFor(8_001))
     }
 
     @Test
     fun passiveScaleUsesItsOwnCumulativeLevelBoundaries() {
-        assertEquals("A1", WordCefrReport.WORDS_PASSIVE.levelFor(900))
-        assertEquals("A2", WordCefrReport.WORDS_PASSIVE.levelFor(901))
-        assertEquals("B1", WordCefrReport.WORDS_PASSIVE.levelFor(1_701))
-        assertEquals("B2", WordCefrReport.WORDS_PASSIVE.levelFor(2_401))
-        assertEquals("C1", WordCefrReport.WORDS_PASSIVE.levelFor(4_999))
-        assertEquals("C2+", WordCefrReport.WORDS_PASSIVE.levelFor(5_000))
+        assertEquals("A1", WordCefrReport.WORDS_PASSIVE.levelFor(800))
+        assertEquals("A2", WordCefrReport.WORDS_PASSIVE.levelFor(801))
+        assertEquals("B1", WordCefrReport.WORDS_PASSIVE.levelFor(3_000))
+        assertEquals("B2", WordCefrReport.WORDS_PASSIVE.levelFor(5_000))
+        assertEquals("C1", WordCefrReport.WORDS_PASSIVE.levelFor(10_000))
+        assertEquals("C2", WordCefrReport.WORDS_PASSIVE.levelFor(20_000))
+        assertEquals("C2+", WordCefrReport.WORDS_PASSIVE.levelFor(20_001))
     }
 
     @Test
-    fun phraseReportsHaveSeparateNamesAndCurrentlyReuseDirectionThresholds() {
+    fun phraseReportsHaveSeparateNamesAndDirectionThresholds() {
         assertEquals("Phrases Active CEFR", WordCefrReport.PHRASES_ACTIVE.title)
         assertEquals("Phrases Passive CEFR", WordCefrReport.PHRASES_PASSIVE.title)
-        assertEquals(WordCefrReport.WORDS_ACTIVE.thresholds, WordCefrReport.PHRASES_ACTIVE.thresholds)
-        assertEquals(WordCefrReport.WORDS_PASSIVE.thresholds, WordCefrReport.PHRASES_PASSIVE.thresholds)
+        assertEquals(listOf(100, 300, 500, 1_000, 2_000, 3_500), WordCefrReport.PHRASES_ACTIVE.thresholds)
+        assertEquals(listOf(200, 500, 1_000, 2_000, 4_000, 7_000), WordCefrReport.PHRASES_PASSIVE.thresholds)
         assertNotEquals(
             WordCefrReport.WORDS_ACTIVE.dictionaryPreferenceKey,
             WordCefrReport.PHRASES_ACTIVE.dictionaryPreferenceKey,

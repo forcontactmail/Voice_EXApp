@@ -10,25 +10,25 @@ internal enum class WordCefrReport(
         title = "Words Active CEFR",
         passive = false,
         words = true,
-        thresholds = listOf(585, 1_105, 1_560, 2_406, 3_249),
+        thresholds = listOf(500, 1_000, 1_800, 3_000, 5_000, 8_000),
     ),
     WORDS_PASSIVE(
         title = "Words Passive CEFR",
         passive = true,
         words = true,
-        thresholds = listOf(900, 1_700, 2_400, 3_701, 4_999),
+        thresholds = listOf(800, 1_500, 3_000, 5_000, 10_000, 20_000),
     ),
     PHRASES_ACTIVE(
         title = "Phrases Active CEFR",
         passive = false,
         words = false,
-        thresholds = listOf(585, 1_105, 1_560, 2_406, 3_249),
+        thresholds = listOf(100, 300, 500, 1_000, 2_000, 3_500),
     ),
     PHRASES_PASSIVE(
         title = "Phrases Passive CEFR",
         passive = true,
         words = false,
-        thresholds = listOf(900, 1_700, 2_400, 3_701, 4_999),
+        thresholds = listOf(200, 500, 1_000, 2_000, 4_000, 7_000),
     );
 
     fun levelFor(wordCount: Int): String {
@@ -39,6 +39,7 @@ internal enum class WordCefrReport(
             2 -> "B1"
             3 -> "B2"
             4 -> "C1"
+            5 -> "C2"
             else -> "C2+"
         }
     }
@@ -49,6 +50,6 @@ internal enum class WordCefrReport(
         get() = "voicePractice.reportDictionary.$name"
 
     companion object {
-        val levelNames = listOf("A1", "A2", "B1", "B2", "C1")
+        val levelNames = listOf("A1", "A2", "B1", "B2", "C1", "C2")
     }
 }

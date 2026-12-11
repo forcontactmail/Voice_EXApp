@@ -4504,6 +4504,7 @@ private fun WordCefrChart(report: WordCefrReport, entryCount: Int) {
         Color(0xFFFDD835),
         Color(0xFFFB8C00),
         Color(0xFFE53935),
+        Color(0xFF8E24AA),
     )
     val maximum = report.thresholds.last()
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -4558,7 +4559,7 @@ private fun WordCefrChart(report: WordCefrReport, entryCount: Int) {
         }
         if (entryCount > maximum) {
             Text(
-                "${entryCount - maximum} ${if (report.words) "words" else "phrases"} above the C1 range (C2+).",
+                "${entryCount - maximum} ${if (report.words) "words" else "phrases"} above the C2 range (C2+).",
                 color = GreenDark,
                 fontSize = 12.sp,
             )
