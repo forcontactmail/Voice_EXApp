@@ -120,6 +120,7 @@ private val Coral = Color(0xFFC85C47)
 private val Line = Color(0xFFDCE3DC)
 private const val DEFAULT_RECOGNITION_LANGUAGE = "en-US"
 private const val DEFAULT_PRIMARY_RECOGNITION_LANGUAGE = "ru-RU"
+private const val STARTUP_DIAGNOSTICS_TAG = "VoiceExStartupDiag"
 private const val WHISPER_DIAGNOSTICS_TAG = "VoiceExWhisperDiag"
 private const val VOSK_DIAGNOSTICS_TAG = "VoiceExVoskDiag"
 private const val MAX_RECOGNITION_COMPLETE_SILENCE_HALF_SECONDS = 20
@@ -251,6 +252,7 @@ private data class PracticeUiState(
 }
 
 class MainActivity : androidx.activity.ComponentActivity() {
+    private val startupStartedAtMs = android.os.SystemClock.elapsedRealtime()
     private var uiState by mutableStateOf(PracticeUiState())
     private var dictionaryLoadError by mutableStateOf<String?>(null)
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -338,22 +340,36 @@ class MainActivity : androidx.activity.ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        practiceDatabase = PracticeDatabase(this)
-        practiceDatabase.finishOpenSessions()
-        getPreferences(MODE_PRIVATE).edit()
-            .remove(FIRST_TRY_ATTEMPTED_KEY)
-            .remove(FIRST_TRY_CORRECT_KEY)
-            .apply()
-        loadSavedMistakeRepetitions()
-        loadSavedMistakeThreshold()
-        loadSavedRecognitionLanguage()
-        loadSavedOfflineRecognition()
-        loadSavedWhisperSettings()
-        loadSavedVoskSettings()
-        loadSavedReportDictionaries()
-        loadSavedSegmentedRecognition()
-        loadSavedRecognitionCompleteSilence()
+        logStartupPhase("onCreate_start")
+        timedStartupStep("database_open") {
+            practiceDatabase = PracticeDatabase(this)
+            practiceDatabase.finishOpenSessions()
+        }
+        timedStartupStep("load_saved_settings") {
+            getPreferences(MODE_PRIVATE).edit()
+                .remove(FIRST_TRY_ATTEMPTED_KEY)
+                .remove(FIRST_TRY_CORRECT_KEY)
+                .apply()
+            loadSavedMistakeRepetitions()
+            loadSavedMistakeThreshold()
+            loadSavedRecognitionLanguage()
+            timedStartupStep("load_offline_recognition_settings") { loadSavedOfflineRecognition() }
+            timedStartupStep("load_model_settings") {
+                loadSavedWhisperSettings()
+                loadSavedVoskSettings()
+            }
+            loadSavedReportDictionaries()
+            loadSavedSegmentedRecognition()
+            loadSavedRecognitionCompleteSilence()
+        }
+        logStartupPhase(
+            "recognition_mode",
+            " offline=${uiState.offlineRecognitionEnabled}" +
+                " whisper=${uiState.whisperRecognitionEnabled}" +
+                " vosk=${uiState.voskRecognitionEnabled}",
+        )
         LibVosk.setLogLevel(VoskLogLevel.WARNINGS)
+        val setContentStartedAtMs = android.os.SystemClock.elapsedRealtime()
         setContent {
             MaterialTheme(colorScheme = lightColorScheme(
                 primary = Green,
@@ -423,14 +439,21 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 }
             }
         }
+        logStartupPhase(
+            "setContent_returned",
+            " durationMs=${android.os.SystemClock.elapsedRealtime() - setContentStartedAtMs}",
+        )
     }
 
     private fun onProgressBarSurfaceReady(view: ManualProgressBarView) {
         dictionaryProgressBarView = view
         if (uiState.dictionariesReady || initialDictionaryLoadStarted) return
         initialDictionaryLoadStarted = true
+        logStartupPhase("first_surface_ready")
         try {
-            loadAssetDictionaries(view::showProgress)
+            timedStartupStep("dictionary_load") {
+                loadAssetDictionaries(view::showProgress)
+            }
         } catch (error: Exception) {
             view.clearProgress()
             Log.e("SpeechVG_Assets", "Could not load asset dictionaries.", error)
@@ -440,13 +463,43 @@ class MainActivity : androidx.activity.ComponentActivity() {
             return
         }
         view.clearProgress()
-        initializeSpeech()
+        timedStartupStep("speech_initialization_request") { initializeSpeech() }
+    }
+
+    private fun logStartupPhase(phase: String, details: String = "") {
+        Log.i(
+            STARTUP_DIAGNOSTICS_TAG,
+            "sinceLaunchMs=${android.os.SystemClock.elapsedRealtime() - startupStartedAtMs} " +
+                "phase=$phase$details",
+        )
+    }
+
+    private inline fun <T> timedStartupStep(phase: String, block: () -> T): T {
+        val startedAtMs = android.os.SystemClock.elapsedRealtime()
+        try {
+            return block()
+        } finally {
+            val durationMs = android.os.SystemClock.elapsedRealtime() - startedAtMs
+            logStartupPhase("$phase durationMs=$durationMs")
+        }
     }
 
     private fun initializeSpeech() {
-        if (ensureSpeechRecognizer()) loadRecognitionLanguages()
+        val recognizerStartedAtMs = android.os.SystemClock.elapsedRealtime()
+        val recognizerReady = ensureSpeechRecognizer()
+        logStartupPhase(
+            "speech_recognizer_ready durationMs=" +
+                "${android.os.SystemClock.elapsedRealtime() - recognizerStartedAtMs}" +
+                " onDevice=${uiState.offlineRecognitionEnabled} available=$recognizerReady",
+        )
+        if (recognizerReady) loadRecognitionLanguages()
 
+        val textToSpeechStartedAtMs = android.os.SystemClock.elapsedRealtime()
         textToSpeech = TextToSpeech(this) { result ->
+            logStartupPhase(
+                "text_to_speech_initialized durationMs=" +
+                    "${android.os.SystemClock.elapsedRealtime() - textToSpeechStartedAtMs} result=$result",
+            )
             mainHandler.post {
                 if (result == TextToSpeech.SUCCESS) {
                     textToSpeechReady = true
@@ -1297,18 +1350,28 @@ class MainActivity : androidx.activity.ComponentActivity() {
         val recognizer = speechRecognizer ?: return
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
             val checkId = ++recognitionSupportCheckId
+            val checkStartedAtMs = android.os.SystemClock.elapsedRealtime()
             val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
                 putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
                 putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 20)
                 putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, true)
             }
             try {
+                logStartupPhase(
+                    "recognition_support_request onDevice=$speechRecognizerIsOnDevice retry=$retryTransientFailure",
+                )
                 recognizer.checkRecognitionSupport(
                     intent,
                     ContextCompat.getMainExecutor(this),
                     object : RecognitionSupportCallback {
                         override fun onSupportResult(recognitionSupport: RecognitionSupport) {
                             if (checkId != recognitionSupportCheckId) return
+                            logStartupPhase(
+                                "recognition_support_result " +
+                                    "durationMs=${android.os.SystemClock.elapsedRealtime() - checkStartedAtMs} " +
+                                    "installedOnDevice=${recognitionSupport.installedOnDeviceLanguages.size} " +
+                                    "supportedOnDevice=${recognitionSupport.supportedOnDeviceLanguages.size}",
+                            )
                             finishRecognitionSupportCheck()
                             val onDeviceLanguages =
                                 recognitionSupport.installedOnDeviceLanguages
@@ -1327,6 +1390,11 @@ class MainActivity : androidx.activity.ComponentActivity() {
 
                         override fun onError(error: Int) {
                             if (checkId != recognitionSupportCheckId) return
+                            logStartupPhase(
+                                "recognition_support_error " +
+                                    "durationMs=${android.os.SystemClock.elapsedRealtime() - checkStartedAtMs} " +
+                                    "error=${recognitionSupportErrorName(error)} code=$error",
+                            )
                             finishRecognitionSupportCheck()
                             Log.e(
                                 "SpeechRecognition",
@@ -1385,6 +1453,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
         supportChecked: Boolean = false,
         supportCheckFailed: Boolean = false,
     ) {
+        val requestStartedAtMs = android.os.SystemClock.elapsedRealtime()
+        logStartupPhase("recognition_languages_broadcast_request")
         val request = Intent(RecognizerIntent.ACTION_GET_LANGUAGE_DETAILS)
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
@@ -1392,6 +1462,11 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     ?.getStringArrayList(RecognizerIntent.EXTRA_SUPPORTED_LANGUAGES)
                     .orEmpty()
                     .distinct()
+                logStartupPhase(
+                    "recognition_languages_broadcast_result " +
+                        "durationMs=${android.os.SystemClock.elapsedRealtime() - requestStartedAtMs} " +
+                        "languages=${languages.size}",
+                )
                 setRecognitionLanguages(languages, emptySet(), supportChecked, supportCheckFailed)
             }
         }
