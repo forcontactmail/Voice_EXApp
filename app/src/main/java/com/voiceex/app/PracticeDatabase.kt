@@ -774,16 +774,16 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
 
     fun loadCorrectQuestionDetails(sessionId: Long, firstTry: Boolean): List<SessionQuestionDetail> {
         val details = mutableListOf<SessionQuestionDetail>()
+        val tipsCondition = if (firstTry) "SQ.TIPS_COUNT = 0" else "SQ.TIPS_COUNT > 0"
         readableDatabase.rawQuery(
             """
             SELECT Q.ID, Q.QTEXT, Q.CEFR, SQ.TIPS_COUNT
             FROM SESSION_QUESTIONS SQ
             JOIN QUESTIONS Q ON Q.ID = SQ.QUESTION_ID
-            WHERE SQ.SESSION_ID = ?
-                AND (CASE WHEN SQ.TIPS_COUNT = 0 THEN 1 ELSE 0 END) = ?
+            WHERE SQ.SESSION_ID = ? AND $tipsCondition
             ORDER BY Q.ID
             """.trimIndent(),
-            arrayOf(sessionId.toString(), if (firstTry) "1" else "0"),
+            arrayOf(sessionId.toString()),
         ).use { cursor ->
             while (cursor.moveToNext()) {
                 details += SessionQuestionDetail(
