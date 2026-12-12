@@ -4623,7 +4623,7 @@ private fun WordCefrChart(report: WordCefrReport, entryCount: Int) {
         Color(0xFF8E24AA),
     )
     val maximum = report.thresholds.last()
-    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
             "$entryCount ${if (report.words) "words" else "phrases"} · estimated level ${report.levelFor(entryCount)}",
             color = Ink,
@@ -4670,9 +4670,9 @@ private fun WordCefrChart(report: WordCefrReport, entryCount: Int) {
                     ) {
                         Text(
                             "${report.lowerBound(index)}–${report.thresholds[index]}",
-                            modifier = Modifier.requiredSize(width = 108.dp, height = 14.dp).rotate(270f),
+                            modifier = Modifier.requiredSize(width = 108.dp, height = 21.dp).rotate(270f),
                             color = Muted,
-                            fontSize = 9.sp,
+                            fontSize = 13.5.sp,
                             maxLines = 1,
                             softWrap = false,
                         )
