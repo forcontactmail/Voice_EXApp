@@ -38,6 +38,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.horizontalScroll
@@ -46,6 +47,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.ui.draw.rotate
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -4662,12 +4664,19 @@ private fun WordCefrChart(report: WordCefrReport, entryCount: Int) {
                 val width = report.thresholds[index] - report.lowerBound(index)
                 Column(modifier = Modifier.weight(width.toFloat())) {
                     Text(level, color = chartColors[index], fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    Text(
-                        "${report.lowerBound(index)}–${report.thresholds[index]}",
-                        color = Muted,
-                        fontSize = 9.sp,
-                        maxLines = 1,
-                    )
+                    Box(
+                        modifier = Modifier.fillMaxWidth().height(108.dp),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            "${report.lowerBound(index)}–${report.thresholds[index]}",
+                            modifier = Modifier.requiredSize(width = 108.dp, height = 14.dp).rotate(270f),
+                            color = Muted,
+                            fontSize = 9.sp,
+                            maxLines = 1,
+                            softWrap = false,
+                        )
+                    }
                 }
             }
         }
