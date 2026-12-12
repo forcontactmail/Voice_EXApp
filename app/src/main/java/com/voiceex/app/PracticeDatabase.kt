@@ -345,9 +345,10 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
         }
     }
 
-    fun loadQuestionIdsForHierarchies(
+    internal fun loadQuestionIdsForHierarchies(
         hierarchyIds: List<Long>,
         passiveHierarchyIds: List<Long> = emptyList(),
+        testFilter: TestFilter? = null,
     ): List<Long> {
         if (hierarchyIds.isEmpty()) return emptyList()
         val placeholders = hierarchyIds.joinToString(",") { "?" }
@@ -363,17 +364,71 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
             END
             """.trimIndent()
         }
-        val arguments = passiveIds.map(Long::toString) + hierarchyIds.map(Long::toString)
-        return readableDatabase.rawQuery(
+        val arguments = hierarchyIds.map(Long::toString) + passiveIds.map(Long::toString)
+        val candidates = readableDatabase.rawQuery(
             """
-            SELECT ID FROM QUESTIONS
+            SELECT ID, ERROR_COUNT, ERROR_COUNT_PASSIVE FROM QUESTIONS
             WHERE ACTIVE = 1 AND HIERARHY_ID IN ($placeholders)
             ORDER BY $errorOrder DESC, FREQUENCY DESC, ID ASC
             """.trimIndent(),
             arguments.toTypedArray(),
         ).use { cursor ->
             buildList {
-                while (cursor.moveToNext()) add(cursor.getLong(0))
+                while (cursor.moveToNext()) {
+                    add(Triple(cursor.getLong(0), cursor.getInt(1), cursor.getInt(2)))
+                }
+            }
+        }
+        if (testFilter == null) return candidates.map { it.first }
+        val questionIdsFromSessions = if (testFilter.sessionIds.isEmpty()) {
+            emptySet()
+        } else {
+            val sessionPlaceholders = testFilter.sessionIds.joinToString(",") { "?" }
+            readableDatabase.rawQuery(
+                """
+                SELECT DISTINCT SQ.QUESTION_ID
+                FROM SESSION_QUESTIONS SQ
+                JOIN QUESTIONS Q ON Q.ID = SQ.QUESTION_ID
+                WHERE SQ.SESSION_ID IN ($sessionPlaceholders)
+                    AND Q.HIERARHY_ID IN ($placeholders)
+                """.trimIndent(),
+                (testFilter.sessionIds.sorted().map(Long::toString) + hierarchyIds.map(Long::toString)).toTypedArray(),
+            ).use { cursor ->
+                buildSet {
+                    while (cursor.moveToNext()) add(cursor.getLong(0))
+                }
+            }
+        }
+        return candidates.filter { (questionId, errorCount, passiveErrorCount) ->
+            testFilter.matches(questionId, errorCount, passiveErrorCount, questionIdsFromSessions)
+        }.map { it.first }
+    }
+
+    internal fun loadTestFilterSessions(hierarchyIds: List<Long>): List<TestFilterSession> {
+        if (hierarchyIds.isEmpty()) return emptyList()
+        val placeholders = hierarchyIds.joinToString(",") { "?" }
+        return readableDatabase.rawQuery(
+            """
+            SELECT S.ID, S.STARTED_AT, COUNT(DISTINCT SQ.QUESTION_ID)
+            FROM SESSIONS S
+            JOIN SESSION_QUESTIONS SQ ON SQ.SESSION_ID = S.ID
+            JOIN QUESTIONS Q ON Q.ID = SQ.QUESTION_ID
+            WHERE S.ENDED_AT IS NOT NULL AND Q.HIERARHY_ID IN ($placeholders)
+            GROUP BY S.ID
+            ORDER BY S.STARTED_AT DESC
+            """.trimIndent(),
+            hierarchyIds.map(Long::toString).toTypedArray(),
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) {
+                    add(
+                        TestFilterSession(
+                            id = cursor.getLong(0),
+                            startedAt = cursor.getLong(1),
+                            questionCount = cursor.getInt(2),
+                        ),
+                    )
+                }
             }
         }
     }

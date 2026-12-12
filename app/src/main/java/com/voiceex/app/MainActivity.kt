@@ -369,12 +369,12 @@ class MainActivity : androidx.activity.ComponentActivity() {
                         VoicePracticeScreen(
                             state = uiState,
                             onHierarchyChanged = ::saveAssetHierarchySelection,
-                            onStartPractice = {
+                            onStartPractice = { testFilter ->
                                 when {
                                     uiState.isActive -> pausePractice()
                                     uiState.isPaused -> resumePractice()
                                     uiState.workOnMistakesAvailable -> startWorkOnMistakes(lastCompletedSessionId)
-                                    else -> requestMicrophoneAndStart()
+                                    else -> requestMicrophoneAndStart(testFilter)
                                 }
                             },
                             onResetPractice = ::resetPractice,
@@ -406,6 +406,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                             onSaveDictionaryQuestion = ::saveDictionaryQuestion,
                             onToggleDictionaryDirection = ::toggleDictionaryDirection,
                             onShowHistoryDetails = ::showHistoryDetails,
+                            onLoadTestFilterSessions = practiceDatabase::loadTestFilterSessions,
                             onProgressBarViewCreated = { dictionaryProgressBarView = it },
                             onProgressBarSurfaceReady = ::onProgressBarSurfaceReady,
                         )
@@ -1805,7 +1806,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
         }
     }
 
-    private fun requestMicrophoneAndStart() {
+    private fun requestMicrophoneAndStart(testFilter: TestFilter? = null) {
         val selectedPaths = selectedAssetPaths(uiState.assetHierarchy)
         if (uiState.practiceQuestionOverrideIds == null && selectedPaths.isEmpty()) {
             updateState { copy(recognitionStatus = "No asset nodes are selected for testing.") }
@@ -1825,7 +1826,11 @@ class MainActivity : androidx.activity.ComponentActivity() {
                         dictionaryLanguageCode(file.assetPath) in setOf("EN", "DE")
                 }
                 .mapNotNull { it.id }
-            practiceDatabase.loadQuestionIdsForHierarchies(selectedHierarchyIds, passiveHierarchyIds)
+            practiceDatabase.loadQuestionIdsForHierarchies(
+                selectedHierarchyIds,
+                passiveHierarchyIds,
+                testFilter,
+            )
         } catch (error: SQLiteException) {
             updateState { copy(recognitionStatus = "Could not load selected question IDs: ${error.message}") }
             return
@@ -3423,15 +3428,26 @@ class MainActivity : androidx.activity.ComponentActivity() {
     }
 
     private fun showHistoryDetails(sessionId: Long, firstTry: Boolean) {
+        updateState {
+            copy(
+                historyDetails = emptyList(),
+                historyDetailTitle = if (firstTry) {
+                    "Correct on the first try"
+                } else {
+                    "Correct after one or more hints"
+                },
+                historyStatus = "Loading session details...",
+            )
+        }
         runCatching { practiceDatabase.loadCorrectQuestionDetails(sessionId, firstTry) }
             .onSuccess { details ->
                 updateState {
                     copy(
                         historyDetails = details,
-                        historyDetailTitle = if (firstTry) {
-                            "Correct on the first try"
+                        historyStatus = if (details.isEmpty()) {
+                            "No questions were recorded in this category for the session."
                         } else {
-                            "Correct after one or more hints"
+                            ""
                         },
                     )
                 }
@@ -3531,7 +3547,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
 private fun VoicePracticeScreen(
     state: PracticeUiState,
     onHierarchyChanged: (List<HierarchyNode>) -> Unit,
-    onStartPractice: () -> Unit,
+    onStartPractice: (TestFilter?) -> Unit,
     onResetPractice: () -> Unit,
     onImport: () -> Unit,
     onSavePhrases: (String) -> Unit,
@@ -3561,6 +3577,7 @@ private fun VoicePracticeScreen(
     onSaveDictionaryQuestion: (String, Long, Long?, String, String, String, Int, Boolean) -> Boolean,
     onToggleDictionaryDirection: (String) -> Unit,
     onShowHistoryDetails: (Long, Boolean) -> Unit,
+    onLoadTestFilterSessions: (List<Long>) -> List<TestFilterSession>,
     onProgressBarViewCreated: (ManualProgressBarView) -> Unit,
     onProgressBarSurfaceReady: (ManualProgressBarView) -> Unit,
 ) {
@@ -3575,6 +3592,11 @@ private fun VoicePracticeScreen(
     var reportsOpen by remember { mutableStateOf(false) }
     var selectedWordReport by remember { mutableStateOf<WordCefrReport?>(null) }
     var whisperLicenseOpen by remember { mutableStateOf(false) }
+    val selectedDictionaryPaths = selectedAssetPaths(state.assetHierarchy).sorted()
+    val filterStorageKey = remember(selectedDictionaryPaths) {
+        "voicePractice.savedTestFilters.${selectedDictionaryPaths.joinToString("|")}"
+    }
+    var selectedTestFilter by remember(filterStorageKey) { mutableStateOf<TestFilter?>(null) }
     val context = LocalContext.current
     val whisperLicense = remember(context) {
         val softwareLicense = context.resources.openRawResource(R.raw.whisper_cpp_license)
@@ -4158,11 +4180,12 @@ private fun VoicePracticeScreen(
                 HistoryQuestionDetails(
                     title = state.historyDetailTitle,
                     questions = state.historyDetails,
+                    status = state.historyStatus,
                 )
             } else {
                 PracticeHistoryTable(
                     sessions = state.historySessions,
-                    status = state.loadStatus,
+                    status = state.historyStatus,
                     onShowDetails = { sessionId, firstTry ->
                         onShowHistoryDetails(sessionId, firstTry)
                         historyDetailOpen = true
@@ -4303,7 +4326,7 @@ private fun VoicePracticeScreen(
                         horizontalArrangement = Arrangement.spacedBy(10.dp),
                     ) {
                         Button(
-                            onClick = onStartPractice,
+                            onClick = { onStartPractice(selectedTestFilter) },
                             enabled = selectedAssetPaths(state.assetHierarchy).isNotEmpty() ||
                                 state.practiceQuestionIds.isNotEmpty() ||
                                 state.workOnMistakesAvailable ||
@@ -4324,6 +4347,15 @@ private fun VoicePracticeScreen(
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
+                        TestFilterButton(
+                            storageKey = filterStorageKey,
+                            selectedFilter = selectedTestFilter,
+                            hierarchyIds = allAssetFiles(state.assetHierarchy)
+                                .filter { it.assetPath in selectedDictionaryPaths }
+                                .mapNotNull { it.id },
+                            onSelectFilter = { selectedTestFilter = it },
+                            onLoadSessions = onLoadTestFilterSessions,
+                        )
                         Button(
                             onClick = onResetPractice,
                             enabled = state.isActive || state.isPaused,
@@ -4339,6 +4371,13 @@ private fun VoicePracticeScreen(
                                 fontWeight = FontWeight.SemiBold,
                             )
                         }
+                    }
+                    selectedTestFilter?.let { filter ->
+                        Text(
+                            "Test filter: ${filter.name}",
+                            color = GreenDark,
+                            fontSize = 12.sp,
+                        )
                     }
                 }
             }
@@ -4617,6 +4656,7 @@ private fun PracticeHistoryTable(
                         HistoryCell(session.correctCount.toString(), 72.dp)
                         TextButton(
                             onClick = { onShowDetails(session.id, true) },
+                            enabled = session.firstTryCount > 0,
                             modifier = Modifier.width(92.dp),
                             contentPadding = PaddingValues(horizontal = 2.dp, vertical = 4.dp),
                         ) {
@@ -4624,6 +4664,7 @@ private fun PracticeHistoryTable(
                         }
                         TextButton(
                             onClick = { onShowDetails(session.id, false) },
+                            enabled = session.retryCount > 0,
                             modifier = Modifier.width(92.dp),
                             contentPadding = PaddingValues(horizontal = 2.dp, vertical = 4.dp),
                         ) {
@@ -4641,6 +4682,7 @@ private fun PracticeHistoryTable(
 private fun HistoryQuestionDetails(
     title: String,
     questions: List<SessionQuestionDetail>,
+    status: String,
 ) {
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(title, color = Ink, fontSize = 26.sp, fontFamily = FontFamily.Serif)
@@ -4650,7 +4692,11 @@ private fun HistoryQuestionDetails(
             fontSize = 13.sp,
         )
         if (questions.isEmpty()) {
-            Text("There are no questions in this category.", color = Muted, fontSize = 14.sp)
+            Text(
+                status.ifBlank { "There are no questions in this category." },
+                color = if (status.startsWith("Could not")) Coral else Muted,
+                fontSize = 14.sp,
+            )
         } else {
             Column(
                 modifier = Modifier
