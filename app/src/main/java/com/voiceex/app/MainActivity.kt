@@ -128,6 +128,7 @@ private const val VOSK_DIAGNOSTICS_TAG = "VoiceExVoskDiag"
 private const val MAX_RECOGNITION_COMPLETE_SILENCE_HALF_SECONDS = 20
 private const val RECOGNITION_COMPLETE_SILENCE_STEP_MILLIS = 500L
 private const val DEFAULT_RECOGNITION_COMPLETE_SILENCE_HALF_SECONDS = 10
+private const val RECOGNITION_CLIENT_ERROR_RETRY_DELAY_MILLIS = 300L
 private val dictionaryAssetImportLock = Any()
 private const val MAX_ERROR_INCREMENT = 10
 private const val DEFAULT_MISTAKE_REPETITIONS = 1
@@ -2815,6 +2816,28 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 startListening(uiState.currentAnswerRecognitionLanguage)
                 return
             }
+            if (error == SpeechRecognizer.ERROR_CLIENT) {
+                latestPartialResults = emptyList()
+                recognizedSegments.clear()
+                val retryAttemptId = recognitionAttemptId
+                Log.w(
+                    "SpeechRecognition",
+                    "Ignoring ERROR_CLIENT (5); retrying recognition without pausing practice.",
+                )
+                updateState { copy(recognitionStatus = "Restarting speech recognition...") }
+                mainHandler.postDelayed(
+                    {
+                        if (uiState.isActive &&
+                            recognitionAttemptId == retryAttemptId &&
+                            activeRecognitionAttemptId == null
+                        ) {
+                            startListening(uiState.currentAnswerRecognitionLanguage)
+                        }
+                    },
+                    RECOGNITION_CLIENT_ERROR_RETRY_DELAY_MILLIS,
+                )
+                return
+            }
             val message = when (error) {
                 SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
                     "Speech was not recognized. Press Resume to try this question again."
@@ -4669,7 +4692,7 @@ private fun WordCefrChart(report: WordCefrReport, entryCount: Int) {
                         contentAlignment = Alignment.Center,
                     ) {
                         Text(
-                            "${report.lowerBound(index)}–${report.thresholds[index]}",
+                            report.lowerBound(index).toString(),
                             modifier = Modifier.requiredSize(width = 108.dp, height = 21.dp).rotate(270f),
                             color = Muted,
                             fontSize = 13.5.sp,
