@@ -14,11 +14,11 @@ import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.provider.OpenableColumns
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.RecognitionSupport
 import android.speech.RecognitionSupportCallback
+import android.speech.RecognitionPart
 import android.speech.SpeechRecognizer
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
@@ -81,7 +81,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
@@ -96,10 +95,6 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.UUID
 import java.io.File
-import java.net.HttpURLConnection
-import java.net.URL
-import java.nio.file.Files
-import java.nio.file.StandardCopyOption
 import java.util.concurrent.Executors
 import kotlin.math.roundToInt
 import android.util.Log
@@ -107,13 +102,6 @@ import androidx.compose.foundation.text.selection.SelectionContainer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import android.speech.RecognitionPart
-import org.json.JSONObject
-import org.vosk.LibVosk
-import org.vosk.LogLevel as VoskLogLevel
-import org.vosk.Recognizer
-import org.vosk.android.RecognitionListener as VoskRecognitionListener
-import org.vosk.android.SpeechService
 
 private val Paper = Color(0xFFF4F6F1)
 private val Ink = Color(0xFF1C2926)
@@ -125,8 +113,6 @@ private val Line = Color(0xFFDCE3DC)
 private const val DEFAULT_RECOGNITION_LANGUAGE = "en-US"
 private const val DEFAULT_PRIMARY_RECOGNITION_LANGUAGE = "ru-RU"
 private const val STARTUP_DIAGNOSTICS_TAG = "VoiceExStartupDiag"
-private const val WHISPER_DIAGNOSTICS_TAG = "VoiceExWhisperDiag"
-private const val VOSK_DIAGNOSTICS_TAG = "VoiceExVoskDiag"
 private const val MAX_RECOGNITION_COMPLETE_SILENCE_HALF_SECONDS = 20
 private const val RECOGNITION_COMPLETE_SILENCE_STEP_MILLIS = 500L
 private const val DEFAULT_RECOGNITION_COMPLETE_SILENCE_HALF_SECONDS = 10
@@ -205,22 +191,6 @@ private data class PracticeUiState(
     val offlineRecognitionEnabled: Boolean = false,
     val segmentedRecognitionEnabled: Boolean = false,
     val offlineRecognitionStatus: String = "Checking on-device recognition...",
-    val whisperRecognitionEnabled: Boolean = false,
-    val whisperConfirmationEnabled: Boolean = false,
-    val voskRecognitionEnabled: Boolean = false,
-    val voskConfirmationEnabled: Boolean = false,
-    val selectedVoskModelId: String = VoskModelCatalog.DEFAULT_MODEL_ID,
-    val installedVoskModelIds: Set<String> = emptySet(),
-    val voskModelStatus: String = "Модель Vosk включена в приложение.",
-    val voskDownloadingModelId: String? = null,
-    val voskDownloadProgress: Float? = null,
-    val selectedWhisperModelId: String = WhisperModelCatalog.DEFAULT_MODEL_ID,
-    val installedWhisperModelIds: Set<String> = setOf(WhisperModelCatalog.DEFAULT_MODEL_ID),
-    val whisperModelName: String = "Base · мультиязычная",
-    val customWhisperModelName: String? = null,
-    val whisperModelStatus: String = "Модель включена в приложение.",
-    val whisperDownloadingModelId: String? = null,
-    val whisperDownloadProgress: Float? = null,
     val voiceStatus: String = "Loading voices...",
     val recognitionCompleteSilenceHalfSeconds: Int = DEFAULT_RECOGNITION_COMPLETE_SILENCE_HALF_SECONDS,
     val workOnMistakeRepetitions: Int = DEFAULT_MISTAKE_REPETITIONS,
@@ -265,27 +235,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
     private var speechRecognizer: SpeechRecognizer? = null
     private var speechRecognizerIsOnDevice: Boolean? = null
     private var textToSpeech: TextToSpeech? = null
-    private val whisperEngine = WhisperEngine()
-    private val whisperExecutor = Executors.newSingleThreadExecutor()
-    private val whisperModelExecutor = Executors.newSingleThreadExecutor()
-    private val voskEngine = VoskEngine()
-    private val voskExecutor = Executors.newSingleThreadExecutor()
-    private val voskModelExecutor = Executors.newSingleThreadExecutor()
-    @Volatile
-    private var bundledVoskModelPreparing = false
-    @Volatile
-    private var voskAttemptId = android.os.SystemClock.elapsedRealtimeNanos()
-    @Volatile
-    private var voskSpeechService: SpeechService? = null
-    @Volatile
-    private var voskRecognizer: Recognizer? = null
-    private var whisperAudioRecorder: WhisperAudioRecorder? = null
-    @Volatile
-    private var whisperAttemptId = android.os.SystemClock.elapsedRealtimeNanos()
-    private var bundledWhisperModelPreparing = false
-    private var whisperProgressTicker: Runnable? = null
-    @Volatile
-    private var whisperInferenceStarted = false
     private var textToSpeechReady = false
     private var textToSpeechInitializationFailed = false
     private var pendingSpeech: PendingSpeech? = null
@@ -302,11 +251,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
     private var lastCompletedSessionId: Long? = null
     private var currentSessionQuestionId: Long? = null
     private var isWorkingOnMistakes = false
-
-    private val whisperModelPicker =
-        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-            if (uri != null) importWhisperModel(uri)
-        }
 
     private val backupCreateLauncher =
         registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
@@ -370,21 +314,12 @@ class MainActivity : androidx.activity.ComponentActivity() {
             loadSavedMistakeThreshold()
             loadSavedRecognitionLanguage()
             timedStartupStep("load_offline_recognition_settings") { loadSavedOfflineRecognition() }
-            timedStartupStep("load_model_settings") {
-                loadSavedWhisperSettings()
-                loadSavedVoskSettings()
-            }
+            removeLegacySpeechModels()
             loadSavedReportDictionaries()
             loadSavedSegmentedRecognition()
             loadSavedRecognitionCompleteSilence()
         }
-        logStartupPhase(
-            "recognition_mode",
-            " offline=${uiState.offlineRecognitionEnabled}" +
-                " whisper=${uiState.whisperRecognitionEnabled}" +
-                " vosk=${uiState.voskRecognitionEnabled}",
-        )
-        LibVosk.setLogLevel(VoskLogLevel.WARNINGS)
+        logStartupPhase("recognition_mode", " offline=${uiState.offlineRecognitionEnabled}")
         val setContentStartedAtMs = android.os.SystemClock.elapsedRealtime()
         setContent {
             MaterialTheme(colorScheme = lightColorScheme(
@@ -425,15 +360,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
                             onChooseStudyVoice = ::saveStudyVoice,
                             onChooseStudyRecognitionLanguage = ::saveStudyRecognitionLanguage,
                             onOfflineRecognitionChange = ::saveOfflineRecognition,
-                            onWhisperRecognitionChange = ::saveWhisperRecognition,
-                            onWhisperConfirmationChange = ::saveWhisperConfirmation,
-                            onSelectWhisperModel = ::selectWhisperModel,
-                            onDownloadWhisperModel = ::downloadWhisperModel,
-                            onImportWhisperModel = { whisperModelPicker.launch(arrayOf("*/*")) },
-                            onVoskRecognitionChange = ::saveVoskRecognition,
-                            onVoskConfirmationChange = ::saveVoskConfirmation,
-                            onSelectVoskModel = ::selectVoskModel,
-                            onDownloadVoskModel = ::downloadVoskModel,
                             onSegmentedRecognitionChange = ::saveSegmentedRecognition,
                             onRecognitionSilenceChange = ::saveRecognitionCompleteSilence,
                             onMistakeRepetitionsChange = ::saveMistakeRepetitions,
@@ -635,6 +561,29 @@ class MainActivity : androidx.activity.ComponentActivity() {
     private fun directionPreferenceKey(assetPath: String): String =
         "voicePractice.direction.$assetPath"
 
+    private fun removeLegacySpeechModels() {
+        listOf(
+            File(filesDir, "vosk-models"),
+            File(filesDir, "whisper-models"),
+            File(filesDir, "whisper-model.bin"),
+            File(filesDir, "whisper-model.bin.tmp"),
+        ).forEach { modelPath ->
+            check(!modelPath.exists() || modelPath.deleteRecursively()) {
+                "Could not remove legacy speech model data at ${modelPath.path}."
+            }
+        }
+        getPreferences(MODE_PRIVATE).edit()
+            .remove("voicePractice.whisperRecognition")
+            .remove("voicePractice.whisperConfirmation")
+            .remove("voicePractice.whisperSelectedModel")
+            .remove("voicePractice.whisperModelPath")
+            .remove("voicePractice.whisperModelName")
+            .remove("voicePractice.voskRecognition")
+            .remove("voicePractice.voskConfirmation")
+            .remove("voicePractice.voskSelectedModel")
+            .apply()
+    }
+
     private fun loadSavedOfflineRecognition() {
         uiState = uiState.copy(
             offlineRecognitionEnabled = getPreferences(MODE_PRIVATE)
@@ -647,84 +596,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 sdkInt = Build.VERSION.SDK_INT,
                 recognizerAvailable = isOnDeviceRecognizerAvailable(),
             ),
-        )
-    }
-
-    private fun loadSavedWhisperSettings() {
-        val preferences = getPreferences(MODE_PRIVATE)
-        val customModel = preferences.getString(WHISPER_MODEL_PATH_KEY, null)
-            ?.let(::File)
-            ?.takeIf { it.isFile && it.length() >= MINIMUM_WHISPER_MODEL_BYTES }
-        val installedModels = WhisperModelCatalog.models
-            .filter { it.bundled || isWhisperModelInstalled(it) }
-            .map { it.id }
-            .toMutableSet()
-            .apply {
-                if (customModel != null) add(WhisperModelCatalog.CUSTOM_MODEL_ID)
-            }
-        val savedModelId = preferences.getString(WHISPER_SELECTED_MODEL_KEY, null)
-            ?: if (customModel != null) WhisperModelCatalog.CUSTOM_MODEL_ID else WhisperModelCatalog.DEFAULT_MODEL_ID
-        val selectedModelId = savedModelId.takeIf { it in installedModels }
-            ?: WhisperModelCatalog.DEFAULT_MODEL_ID
-        val selectedModel = WhisperModelCatalog.find(selectedModelId)
-        uiState = uiState.copy(
-            whisperRecognitionEnabled = preferences.getBoolean(WHISPER_RECOGNITION_KEY, false),
-            whisperConfirmationEnabled = preferences.getBoolean(WHISPER_CONFIRMATION_KEY, false),
-            selectedWhisperModelId = selectedModelId,
-            installedWhisperModelIds = installedModels,
-            customWhisperModelName = preferences.getString(WHISPER_MODEL_NAME_KEY, null)
-                ?.takeIf { customModel != null },
-            whisperModelName = if (selectedModelId == WhisperModelCatalog.CUSTOM_MODEL_ID) {
-                preferences.getString(WHISPER_MODEL_NAME_KEY, null) ?: "Пользовательская модель"
-            } else {
-                selectedModel?.title ?: "Base · мультиязычная"
-            },
-            whisperModelStatus = if (selectedModelId == WhisperModelCatalog.CUSTOM_MODEL_ID) {
-                "Пользовательская модель готова."
-            } else if (selectedModel?.bundled == true) {
-                "Модель включена в приложение."
-            } else {
-                "Модель загружена на устройство."
-            },
-        )
-    }
-
-    private fun loadSavedVoskSettings() {
-        val preferences = getPreferences(MODE_PRIVATE)
-        val installedModels = VoskModelCatalog.models
-            .filter { VoskModelInstaller.isInstalled(voskModelFile(it)) }
-            .map { it.id }
-            .toSet()
-        val selectedModelId = preferences.getString(
-            VOSK_SELECTED_MODEL_KEY,
-            VoskModelCatalog.DEFAULT_MODEL_ID,
-        )?.takeIf { VoskModelCatalog.find(it) != null } ?: VoskModelCatalog.DEFAULT_MODEL_ID
-        val selectedModel = VoskModelCatalog.find(selectedModelId)
-        val voskEnabled = preferences.getBoolean(VOSK_RECOGNITION_KEY, false)
-        if (voskEnabled) {
-            preferences.edit()
-                .putBoolean(WHISPER_RECOGNITION_KEY, false)
-                .putBoolean(OFFLINE_RECOGNITION_KEY, false)
-                .apply()
-        }
-        uiState = uiState.copy(
-            voskRecognitionEnabled = voskEnabled,
-            voskConfirmationEnabled = preferences.getBoolean(VOSK_CONFIRMATION_KEY, false),
-            whisperRecognitionEnabled = if (voskEnabled) false else uiState.whisperRecognitionEnabled,
-            offlineRecognitionEnabled = if (voskEnabled) false else uiState.offlineRecognitionEnabled,
-            selectedVoskModelId = selectedModelId,
-            installedVoskModelIds = installedModels,
-            voskModelStatus = when {
-                selectedModelId in installedModels ->
-                    "${selectedModel?.title} подготовлена."
-                selectedModel?.bundled == true && findBundledVoskAssetRoot(
-                    selectedModel.bundledAssetPath.orEmpty(),
-                ) != null ->
-                    "Модель Vosk включена в приложение и будет подготовлена при первом запуске."
-                selectedModel?.bundled == true ->
-                    "Не найдены файлы модели в app/src/main/assets/${selectedModel.bundledAssetPath}."
-                else -> "Модель Vosk будет скачана при первом запуске режима."
-            },
         )
     }
 
@@ -747,485 +618,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
         }
     }
 
-    private fun saveWhisperRecognition(enabled: Boolean) {
-        getPreferences(MODE_PRIVATE).edit()
-            .putBoolean(WHISPER_RECOGNITION_KEY, enabled)
-            .putBoolean(VOSK_RECOGNITION_KEY, if (enabled) false else uiState.voskRecognitionEnabled)
-            .putBoolean(OFFLINE_RECOGNITION_KEY, if (enabled) false else uiState.offlineRecognitionEnabled)
-            .apply()
-        updateState {
-            copy(
-                whisperRecognitionEnabled = enabled,
-                voskRecognitionEnabled = if (enabled) false else voskRecognitionEnabled,
-                offlineRecognitionEnabled = if (enabled) false else offlineRecognitionEnabled,
-            )
-        }
-        restartActiveRecognition()
-    }
-
-    private fun saveWhisperConfirmation(enabled: Boolean) {
-        getPreferences(MODE_PRIVATE).edit().putBoolean(WHISPER_CONFIRMATION_KEY, enabled).apply()
-        updateState { copy(whisperConfirmationEnabled = enabled) }
-        restartActiveRecognition()
-    }
-
-    private fun saveVoskRecognition(enabled: Boolean) {
-        getPreferences(MODE_PRIVATE).edit()
-            .putBoolean(VOSK_RECOGNITION_KEY, enabled)
-            .putBoolean(WHISPER_RECOGNITION_KEY, if (enabled) false else uiState.whisperRecognitionEnabled)
-            .putBoolean(OFFLINE_RECOGNITION_KEY, if (enabled) false else uiState.offlineRecognitionEnabled)
-            .apply()
-        updateState {
-            copy(
-                voskRecognitionEnabled = enabled,
-                whisperRecognitionEnabled = if (enabled) false else whisperRecognitionEnabled,
-                offlineRecognitionEnabled = if (enabled) false else offlineRecognitionEnabled,
-            )
-        }
-        if (enabled) {
-            val model = VoskModelCatalog.find(uiState.selectedVoskModelId)
-            if (model?.bundled == true) {
-                prepareBundledVoskModel(model)
-            } else if (model != null && !VoskModelInstaller.isInstalled(voskModelFile(model))) {
-                downloadVoskModel(model.id)
-            }
-        }
-        restartActiveRecognition()
-    }
-
-    private fun saveVoskConfirmation(enabled: Boolean) {
-        getPreferences(MODE_PRIVATE).edit().putBoolean(VOSK_CONFIRMATION_KEY, enabled).apply()
-        updateState { copy(voskConfirmationEnabled = enabled) }
-        restartActiveRecognition()
-    }
-
-    private fun voskModelFile(model: VoskModelOption): File =
-        File(File(filesDir, VOSK_MODELS_DIRECTORY), model.id)
-
-    private fun findBundledVoskAssetRoot(assetPath: String): String? {
-        val entries = assets.list(assetPath).orEmpty()
-        if ("am" in entries && "final.mdl" in assets.list("$assetPath/am").orEmpty()) {
-            return assetPath
-        }
-        for (entry in entries) {
-            val childPath = "$assetPath/$entry"
-            if (assets.list(childPath).orEmpty().isNotEmpty()) {
-                findBundledVoskAssetRoot(childPath)?.let { return it }
-            }
-        }
-        return null
-    }
-
-    private fun copyBundledVoskAssets(assetPath: String, destination: File) {
-        val entries = assets.list(assetPath).orEmpty()
-        if (entries.isEmpty()) {
-            assets.open(assetPath).use { input ->
-                destination.parentFile?.mkdirs()
-                destination.outputStream().buffered().use { output -> input.copyTo(output) }
-            }
-            return
-        }
-        check(destination.exists() || destination.mkdirs()) {
-            "Не удалось создать каталог модели Vosk."
-        }
-        entries.forEach { entry ->
-            copyBundledVoskAssets("$assetPath/$entry", File(destination, entry))
-        }
-    }
-
-    private fun prepareBundledVoskModel(model: VoskModelOption) {
-        val assetRoot = model.bundledAssetPath ?: return
-        val target = voskModelFile(model)
-        if (VoskModelInstaller.isInstalled(target) || bundledVoskModelPreparing) return
-
-        bundledVoskModelPreparing = true
-        updateState {
-            copy(
-                voskDownloadingModelId = model.id,
-                voskDownloadProgress = null,
-                voskModelStatus = "Подготовка встроенной модели Vosk...",
-            )
-        }
-        voskModelExecutor.execute {
-            val temporary = File(target.parentFile, "${model.id}.bundled.tmp")
-            try {
-                val bundledRoot = findBundledVoskAssetRoot(assetRoot)
-                    ?: error("Встроенная модель Vosk не найдена в app/src/main/assets/$assetRoot.")
-                temporary.deleteRecursively()
-                copyBundledVoskAssets(bundledRoot, temporary)
-                check(VoskModelInstaller.isInstalled(temporary)) {
-                    "Встроенная модель Vosk не содержит am/final.mdl."
-                }
-                if (target.exists()) check(target.deleteRecursively()) {
-                    "Не удалось заменить каталог модели Vosk."
-                }
-                check(temporary.renameTo(target)) {
-                    "Не удалось скопировать встроенную модель Vosk в хранилище приложения."
-                }
-                mainHandler.post {
-                    bundledVoskModelPreparing = false
-                    updateState {
-                        copy(
-                            installedVoskModelIds = installedVoskModelIds + model.id,
-                            voskModelStatus = "${model.title} встроена в APK и готова.",
-                            voskDownloadingModelId = null,
-                            voskDownloadProgress = null,
-                        )
-                    }
-                    if (uiState.isActive && uiState.voskRecognitionEnabled &&
-                        uiState.selectedVoskModelId == model.id
-                    ) {
-                        startListening(uiState.currentAnswerRecognitionLanguage)
-                    }
-                }
-            } catch (error: Exception) {
-                temporary.deleteRecursively()
-                mainHandler.post {
-                    bundledVoskModelPreparing = false
-                    updateState {
-                        copy(
-                            voskModelStatus = "Не удалось подготовить встроенную модель Vosk: " +
-                                (error.message ?: error.javaClass.simpleName),
-                            voskDownloadingModelId = null,
-                            voskDownloadProgress = null,
-                        )
-                    }
-                    if (uiState.isActive && uiState.voskRecognitionEnabled) {
-                        pauseVoskPractice(
-                            "Не удалось подготовить встроенную модель Vosk: " +
-                                (error.message ?: error.javaClass.simpleName),
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    private fun selectVoskModel(modelId: String) {
-        val model = VoskModelCatalog.find(modelId) ?: return
-        getPreferences(MODE_PRIVATE).edit().putString(VOSK_SELECTED_MODEL_KEY, modelId).apply()
-        updateState {
-            copy(
-                selectedVoskModelId = modelId,
-                voskModelStatus = if (model.bundled) {
-                    "Модель включена в приложение."
-                } else {
-                    "${model.title} выбрана."
-                },
-            )
-        }
-        if (model.bundled) {
-            prepareBundledVoskModel(model)
-            restartActiveRecognition()
-            return
-        }
-        if (!VoskModelInstaller.isInstalled(voskModelFile(model))) {
-            downloadVoskModel(modelId)
-            return
-        }
-        updateState {
-            copy(
-                selectedVoskModelId = modelId,
-                installedVoskModelIds = installedVoskModelIds + modelId,
-                voskModelStatus = "${model.title} выбрана.",
-            )
-        }
-        restartActiveRecognition()
-    }
-
-    private fun downloadVoskModel(modelId: String) {
-        val model = VoskModelCatalog.find(modelId) ?: return
-        if (model.bundled) {
-            prepareBundledVoskModel(model)
-            return
-        }
-        if (uiState.voskDownloadingModelId != null) return
-        if (VoskModelInstaller.isInstalled(voskModelFile(model))) {
-            getPreferences(MODE_PRIVATE).edit().putString(VOSK_SELECTED_MODEL_KEY, modelId).apply()
-            updateState {
-                copy(
-                    selectedVoskModelId = modelId,
-                    installedVoskModelIds = installedVoskModelIds + modelId,
-                    voskModelStatus = "${model.title} загружена и выбрана.",
-                )
-            }
-            return
-        }
-
-        updateState {
-            copy(
-                voskDownloadingModelId = modelId,
-                voskDownloadProgress = null,
-                voskModelStatus = "Скачивание ${model.title} (${model.size})...",
-            )
-        }
-        voskModelExecutor.execute {
-            try {
-                VoskModelInstaller(
-                    modelsDirectory = File(filesDir, VOSK_MODELS_DIRECTORY),
-                    onProgress = { progress ->
-                        mainHandler.post {
-                            if (uiState.voskDownloadingModelId == modelId) {
-                                updateState {
-                                    copy(
-                                        voskDownloadProgress = progress,
-                                        voskModelStatus = progress?.let {
-                                            "Скачивается ${model.title}: ${(it * 100).roundToInt()}%"
-                                        } ?: "Распаковка ${model.title}...",
-                                    )
-                                }
-                            }
-                        }
-                    },
-                ).install(model)
-                getPreferences(MODE_PRIVATE).edit()
-                    .putString(VOSK_SELECTED_MODEL_KEY, modelId)
-                    .apply()
-                mainHandler.post {
-                    updateState {
-                        copy(
-                            selectedVoskModelId = modelId,
-                            installedVoskModelIds = installedVoskModelIds + modelId,
-                            voskModelStatus = "${model.title} скачана и выбрана.",
-                            voskDownloadingModelId = null,
-                            voskDownloadProgress = null,
-                        )
-                    }
-                    if (uiState.isActive && uiState.voskRecognitionEnabled) {
-                        startListening(uiState.currentAnswerRecognitionLanguage)
-                    }
-                }
-            } catch (error: Exception) {
-                mainHandler.post {
-                    updateState {
-                        copy(
-                            voskModelStatus = "Не удалось скачать или установить Vosk: " +
-                                (error.message ?: error.javaClass.simpleName),
-                            voskDownloadingModelId = null,
-                            voskDownloadProgress = null,
-                        )
-                    }
-                    if (uiState.isActive && uiState.voskRecognitionEnabled) {
-                        pauseVoskPractice("Не удалось скачать или установить модель Vosk.")
-                    }
-                }
-            }
-        }
-    }
-
     private fun restartActiveRecognition() {
         if (!uiState.isActive) return
         cancelRecognition()
         startListening(uiState.currentAnswerRecognitionLanguage)
-    }
-
-    private fun whisperModelFile(model: WhisperModelOption): File =
-        File(File(filesDir, WHISPER_MODELS_DIRECTORY), model.fileName)
-
-    private fun isWhisperModelInstalled(model: WhisperModelOption): Boolean {
-        val file = whisperModelFile(model)
-        return file.isFile && file.length() >= model.minimumBytes
-    }
-
-    private fun selectWhisperModel(modelId: String) {
-        if (modelId == WhisperModelCatalog.CUSTOM_MODEL_ID) {
-            val customPath = getPreferences(MODE_PRIVATE).getString(WHISPER_MODEL_PATH_KEY, null)
-            if (customPath == null || !File(customPath).isFile) return
-            getPreferences(MODE_PRIVATE).edit().putString(WHISPER_SELECTED_MODEL_KEY, modelId).apply()
-            updateState {
-                copy(
-                    selectedWhisperModelId = modelId,
-                    whisperModelName = getPreferences(MODE_PRIVATE)
-                        .getString(WHISPER_MODEL_NAME_KEY, null) ?: "Пользовательская модель",
-                    whisperModelStatus = "Пользовательская модель готова.",
-                )
-            }
-            restartActiveRecognition()
-            return
-        }
-        val model = WhisperModelCatalog.find(modelId) ?: return
-        if (!model.bundled && !isWhisperModelInstalled(model)) return
-
-        getPreferences(MODE_PRIVATE).edit().putString(WHISPER_SELECTED_MODEL_KEY, model.id).apply()
-        updateState {
-            copy(
-                selectedWhisperModelId = model.id,
-                whisperModelName = model.title,
-                whisperModelStatus = if (model.bundled) {
-                    "Модель включена в приложение."
-                } else {
-                    "Модель загружена на устройство."
-                },
-            )
-        }
-        restartActiveRecognition()
-    }
-
-    private fun downloadWhisperModel(modelId: String) {
-        val model = WhisperModelCatalog.find(modelId) ?: return
-        val downloadUrl = model.downloadUrl ?: return
-        if (uiState.whisperDownloadingModelId != null) return
-
-        updateState {
-            copy(
-                whisperDownloadingModelId = model.id,
-                whisperDownloadProgress = null,
-                whisperModelStatus = "Подготовка загрузки модели ${model.title} (${model.size})...",
-            )
-        }
-        whisperModelExecutor.execute {
-            val target = whisperModelFile(model)
-            val temporary = File(target.parentFile, "${model.fileName}.part")
-            var connection: HttpURLConnection? = null
-            try {
-                target.parentFile?.mkdirs()
-                connection = URL(downloadUrl).openConnection() as HttpURLConnection
-                connection.connectTimeout = 20_000
-                connection.readTimeout = 60_000
-                connection.instanceFollowRedirects = true
-                check(connection.responseCode == HttpURLConnection.HTTP_OK) {
-                    "Сервер модели ответил HTTP ${connection.responseCode}."
-                }
-                val totalBytes = connection.contentLengthLong
-                connection.inputStream.use { input ->
-                    temporary.outputStream().buffered().use { output ->
-                        val buffer = ByteArray(128 * 1024)
-                        var downloadedBytes = 0L
-                        var lastReportedPercent = -1
-                        while (true) {
-                            val count = input.read(buffer)
-                            if (count < 0) break
-                            output.write(buffer, 0, count)
-                            downloadedBytes += count
-                            if (totalBytes > 0) {
-                                val percent = (downloadedBytes * 100 / totalBytes).toInt()
-                                if (percent != lastReportedPercent) {
-                                    lastReportedPercent = percent
-                                    val progress = (downloadedBytes.toFloat() / totalBytes).coerceIn(0f, 1f)
-                                    mainHandler.post {
-                                        updateState {
-                                            copy(
-                                                whisperDownloadProgress = progress,
-                                                whisperModelStatus = "Загружается ${model.title}: $percent%",
-                                            )
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-                check(temporary.length() >= model.minimumBytes) {
-                    "Загруженный файл меньше ожидаемого размера модели ${model.size}."
-                }
-                check(whisperModelSha1(temporary) == model.sha1) {
-                    "Проверка целостности модели не пройдена. Попробуйте загрузить ещё раз."
-                }
-                Files.move(
-                    temporary.toPath(),
-                    target.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE,
-                )
-                getPreferences(MODE_PRIVATE).edit()
-                    .putString(WHISPER_SELECTED_MODEL_KEY, model.id)
-                    .apply()
-                mainHandler.post {
-                    updateState {
-                        copy(
-                            selectedWhisperModelId = model.id,
-                            installedWhisperModelIds = installedWhisperModelIds + model.id,
-                            whisperModelName = model.title,
-                            whisperModelStatus = "${model.title} загружена и выбрана.",
-                            whisperDownloadingModelId = null,
-                            whisperDownloadProgress = null,
-                        )
-                    }
-                    restartActiveRecognition()
-                }
-            } catch (error: Exception) {
-                temporary.delete()
-                mainHandler.post {
-                    updateState {
-                        copy(
-                            whisperModelStatus = "Не удалось загрузить модель: " +
-                                (error.message ?: error.javaClass.simpleName),
-                            whisperDownloadingModelId = null,
-                            whisperDownloadProgress = null,
-                        )
-                    }
-                }
-            } finally {
-                connection?.disconnect()
-            }
-        }
-    }
-
-    private fun importWhisperModel(uri: Uri) {
-        updateState { copy(whisperModelStatus = "Импорт пользовательской модели...") }
-        val temporaryFile = File(filesDir, "$WHISPER_MODEL_FILE_NAME.tmp")
-        whisperModelExecutor.execute {
-            try {
-                val displayName = contentResolver.query(
-                    uri,
-                    arrayOf(OpenableColumns.DISPLAY_NAME),
-                    null,
-                    null,
-                    null,
-                )?.use { cursor ->
-                    if (cursor.moveToFirst()) {
-                        cursor.getString(cursor.getColumnIndexOrThrow(OpenableColumns.DISPLAY_NAME))
-                    } else {
-                        null
-                    }
-                } ?: "whisper-model.bin"
-                require(displayName.endsWith(".bin", ignoreCase = true)) {
-                    "Choose a whisper.cpp .bin model file."
-                }
-
-                val modelFile = File(filesDir, WHISPER_MODEL_FILE_NAME)
-                contentResolver.openInputStream(uri)?.use { input ->
-                    temporaryFile.outputStream().use { output -> input.copyTo(output) }
-                } ?: error("Could not open the selected model file.")
-                check(temporaryFile.length() >= MINIMUM_WHISPER_MODEL_BYTES) {
-                    "The selected file is too small to be a Whisper model."
-                }
-                whisperEngine.close()
-                Files.move(
-                    temporaryFile.toPath(),
-                    modelFile.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE,
-                )
-                getPreferences(MODE_PRIVATE).edit()
-                    .putString(WHISPER_MODEL_PATH_KEY, modelFile.absolutePath)
-                    .putString(WHISPER_MODEL_NAME_KEY, displayName)
-                    .putString(WHISPER_SELECTED_MODEL_KEY, WhisperModelCatalog.CUSTOM_MODEL_ID)
-                    .apply()
-                mainHandler.post {
-                    updateState {
-                        copy(
-                            selectedWhisperModelId = WhisperModelCatalog.CUSTOM_MODEL_ID,
-                            installedWhisperModelIds = installedWhisperModelIds + WhisperModelCatalog.CUSTOM_MODEL_ID,
-                            customWhisperModelName = displayName,
-                            whisperModelName = displayName,
-                            whisperModelStatus = "Пользовательская модель готова и выбрана.",
-                        )
-                    }
-                    restartActiveRecognition()
-                }
-            } catch (error: Exception) {
-                temporaryFile.delete()
-                mainHandler.post {
-                    updateState {
-                        copy(
-                            whisperModelStatus = "Не удалось импортировать модель: " +
-                                (error.message ?: error.javaClass.simpleName),
-                        )
-                    }
-                }
-            }
-        }
     }
 
     private fun loadSavedSegmentedRecognition() {
@@ -1282,15 +678,11 @@ class MainActivity : androidx.activity.ComponentActivity() {
     private fun saveOfflineRecognition(enabled: Boolean) {
         getPreferences(MODE_PRIVATE).edit()
             .putBoolean(OFFLINE_RECOGNITION_KEY, enabled)
-            .putBoolean(WHISPER_RECOGNITION_KEY, if (enabled) false else uiState.whisperRecognitionEnabled)
-            .putBoolean(VOSK_RECOGNITION_KEY, if (enabled) false else uiState.voskRecognitionEnabled)
             .apply()
         if (uiState.isActive) stopPractice()
         updateState {
             copy(
                 offlineRecognitionEnabled = enabled,
-                whisperRecognitionEnabled = if (enabled) false else whisperRecognitionEnabled,
-                voskRecognitionEnabled = if (enabled) false else voskRecognitionEnabled,
                 installedOnDeviceLanguages = if (enabled) emptySet() else installedOnDeviceLanguages,
                 recognitionSupportChecked = if (enabled) false else recognitionSupportChecked,
                 recognitionSupportCheckFailed = false,
@@ -1954,35 +1346,11 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 currentIndex = 0,
             )
         }
-        if (uiState.voskRecognitionEnabled) {
-            if (!VoskModelCatalog.supportsLanguage(
-                    uiState.selectedVoskModelId,
-                    uiState.currentAnswerRecognitionLanguage,
-                )
-            ) {
-                updateState {
-                    copy(
-                        recognitionStatus = "Выбранная модель Vosk не поддерживает " +
-                            uiState.currentAnswerRecognitionLanguage +
-                            ". Выберите модель для языка ответа в настройках.",
-                    )
-                }
-                return
-            }
-        } else if (uiState.whisperRecognitionEnabled) {
-            if (!canUseSelectedWhisperModel()) {
-                updateState {
-                    copy(recognitionStatus = "Выбранная модель недоступна. Выберите или загрузите модель в настройках Whisper.")
-                }
-                return
-            }
-        } else {
-            offlineRecognitionBlockReason(uiState.currentAnswerRecognitionLanguage)?.let { reason ->
-                updateState { copy(recognitionStatus = reason) }
-                return
-            }
-            if (!ensureSpeechRecognizer()) return
+        offlineRecognitionBlockReason(uiState.currentAnswerRecognitionLanguage)?.let { reason ->
+            updateState { copy(recognitionStatus = reason) }
+            return
         }
+        if (!ensureSpeechRecognizer()) return
         updateState {
             copy(
                 currentIndex = 0,
@@ -2250,14 +1618,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
 
     private fun startListening(language: String) {
         if (!uiState.isActive) return
-        if (uiState.voskRecognitionEnabled) {
-            startVoskListening(language)
-            return
-        }
-        if (uiState.whisperRecognitionEnabled) {
-            startWhisperListening(language)
-            return
-        }
         offlineRecognitionBlockReason(language)?.let { reason ->
             updateState { copy(recognitionStatus = reason) }
             return
@@ -2323,459 +1683,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     isPaused = true,
                     recognitionStatus = "Could not start speech recognition: ${error.message ?: "service error"}.",
                 )
-            }
-        }
-    }
-
-    private fun startVoskListening(language: String) {
-        val model = VoskModelCatalog.find(uiState.selectedVoskModelId)
-        if (model == null) {
-            pauseVoskPractice("Выбранная модель Vosk недоступна.")
-            return
-        }
-        if (!VoskModelCatalog.supportsLanguage(model.id, language)) {
-            pauseVoskPractice("Модель ${model.title} не поддерживает язык ответа $language.")
-            return
-        }
-        val modelDirectory = voskModelFile(model)
-        if (!VoskModelInstaller.isInstalled(modelDirectory)) {
-            updateState { copy(recognitionStatus = "Скачивается модель Vosk ${model.title}...") }
-            downloadVoskModel(model.id)
-            return
-        }
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            updateState { copy(recognitionStatus = "Microphone permission is not granted.") }
-            return
-        }
-
-        val attemptId = ++voskAttemptId
-        releaseVoskRecognition()
-        val confirmationEnabled = uiState.voskConfirmationEnabled
-        val grammar = voskGrammar(
-            phrase = uiState.currentQuestion,
-            languageCode = Locale.forLanguageTag(language).language,
-            enabled = confirmationEnabled,
-            commandLanguageCode = uiState.studyLanguageCode,
-        )
-        updateState { copy(recognitionStatus = "Loading Vosk model ${model.title}...") }
-        voskExecutor.execute {
-            var recognizer: Recognizer? = null
-            var speechService: SpeechService? = null
-            try {
-                voskEngine.loadModel(modelDirectory.absolutePath)
-                if (attemptId != voskAttemptId) return@execute
-                recognizer = voskEngine.createRecognizer(grammar)
-                if (attemptId != voskAttemptId) {
-                    recognizer.close()
-                    return@execute
-                }
-                speechService = SpeechService(recognizer, VoskEngine.SAMPLE_RATE)
-                voskRecognizer = recognizer
-                voskSpeechService = speechService
-                val listeningStartedAt = android.os.SystemClock.elapsedRealtime()
-                val listener = createVoskRecognitionListener(
-                    attemptId,
-                    language,
-                    confirmationEnabled,
-                    listeningStartedAt,
-                )
-                Log.d(
-                    VOSK_DIAGNOSTICS_TAG,
-                    "attempt=$attemptId model=${model.id} phase=listening_start timeout=none",
-                )
-                check(speechService.startListening(listener)) {
-                    "Vosk microphone recognition is already running."
-                }
-                mainHandler.post {
-                    if (attemptId == voskAttemptId && uiState.isActive) {
-                        updateState {
-                            copy(recognitionStatus = "Listening with Vosk (${model.title})...")
-                        }
-                    }
-                }
-            } catch (error: Exception) {
-                speechService?.let {
-                    it.cancel()
-                    it.shutdown()
-                }
-                recognizer?.close()
-                if (voskSpeechService === speechService) voskSpeechService = null
-                if (voskRecognizer === recognizer) voskRecognizer = null
-                mainHandler.post {
-                    if (attemptId == voskAttemptId && uiState.isActive) {
-                        pauseVoskPractice(
-                            "Vosk recognition failed: ${error.message ?: error.javaClass.simpleName}",
-                        )
-                    }
-                }
-            }
-        }
-    }
-
-    private fun createVoskRecognitionListener(
-        attemptId: Long,
-        language: String,
-        confirmationEnabled: Boolean,
-        listeningStartedAt: Long,
-    ) = object : VoskRecognitionListener {
-        override fun onPartialResult(hypothesis: String?) = Unit
-
-        override fun onResult(hypothesis: String?) {
-            Log.d(
-                VOSK_DIAGNOSTICS_TAG,
-                "attempt=$attemptId phase=result durationMs=${android.os.SystemClock.elapsedRealtime() - listeningStartedAt}",
-            )
-            processVoskHypothesis(attemptId, hypothesis, language, confirmationEnabled)
-        }
-
-        override fun onFinalResult(hypothesis: String?) {
-            Log.d(
-                VOSK_DIAGNOSTICS_TAG,
-                "attempt=$attemptId phase=final_result durationMs=${android.os.SystemClock.elapsedRealtime() - listeningStartedAt}",
-            )
-            processVoskHypothesis(attemptId, hypothesis, language, confirmationEnabled)
-        }
-
-        override fun onError(exception: Exception?) {
-            mainHandler.post {
-                if (attemptId == voskAttemptId && uiState.isActive) {
-                    pauseVoskPractice(
-                        "Vosk microphone error: ${exception?.message ?: "unknown error"}",
-                    )
-                }
-            }
-        }
-
-        override fun onTimeout() {
-            mainHandler.post {
-                if (attemptId != voskAttemptId || !uiState.isActive) return@post
-                Log.w(
-                    VOSK_DIAGNOSTICS_TAG,
-                    "attempt=$attemptId phase=timeout durationMs=${android.os.SystemClock.elapsedRealtime() - listeningStartedAt}",
-                )
-                voskAttemptId++
-                releaseVoskRecognition()
-                updateState { copy(recognitionStatus = "No speech was recognized. Listening again with Vosk...") }
-                startVoskListening(language)
-            }
-        }
-    }
-
-    private fun processVoskHypothesis(
-        attemptId: Long,
-        hypothesis: String?,
-        language: String,
-        confirmationEnabled: Boolean,
-    ) {
-        if (attemptId != voskAttemptId || !uiState.isActive || hypothesis.isNullOrBlank()) return
-        val transcript = try {
-            JSONObject(hypothesis).optString("text").trim()
-        } catch (error: Exception) {
-            pauseVoskPractice("Could not read the Vosk result: ${error.message}")
-            return
-        }
-        if (transcript.isBlank()) return
-
-        voskAttemptId++
-        releaseVoskRecognition()
-        Log.d(
-            VOSK_DIAGNOSTICS_TAG,
-            "attempt=$attemptId model=${uiState.selectedVoskModelId} phase=vosk_result transcriptChars=${transcript.length}",
-        )
-        if (confirmationEnabled) {
-            checkAnswer(listOf(arrayListOf(transcript)))
-        } else {
-            handleRecognition(listOf(arrayListOf(transcript)))
-        }
-    }
-
-    private fun releaseVoskRecognition() {
-        voskExecutor.execute {
-            val speechService = voskSpeechService
-            val recognizer = voskRecognizer
-            voskSpeechService = null
-            voskRecognizer = null
-            speechService?.cancel()
-            speechService?.shutdown()
-            recognizer?.close()
-        }
-    }
-
-    private fun pauseVoskPractice(message: String) {
-        cancelRecognition()
-        cancelSpeech()
-        stopPracticeService()
-        updateState {
-            copy(
-                isActive = false,
-                isPaused = true,
-                recognitionStatus = message,
-            )
-        }
-    }
-
-    private fun startWhisperListening(language: String) {
-        val selectedModel = WhisperModelCatalog.find(uiState.selectedWhisperModelId)
-        if (selectedModel?.bundled == true && !isWhisperModelInstalled(selectedModel)) {
-            prepareBundledWhisperModel(selectedModel, language)
-            return
-        }
-        val modelPath = getWhisperModelPath()
-        if (modelPath == null) {
-            updateState {
-                copy(recognitionStatus = "Выбранная модель недоступна. Выберите или загрузите модель в настройках Whisper.")
-            }
-            return
-        }
-        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
-            updateState { copy(recognitionStatus = "Microphone permission is not granted.") }
-            return
-        }
-
-        whisperAudioRecorder?.close()
-        val attemptId = ++whisperAttemptId
-        val modelAlreadyLoaded = whisperEngine.isModelLoaded(modelPath)
-        val modelId = uiState.selectedWhisperModelId
-        Log.d(
-            WHISPER_DIAGNOSTICS_TAG,
-            "attempt=$attemptId model=$modelId phase=start modelLoaded=$modelAlreadyLoaded",
-        )
-        if (modelAlreadyLoaded) {
-            startWhisperRecording(language, modelPath, attemptId)
-            return
-        }
-        updateState {
-            copy(recognitionStatus = "Loading the Whisper model...")
-        }
-        whisperExecutor.execute {
-            val loadStartedAt = android.os.SystemClock.elapsedRealtime()
-            Log.d(WHISPER_DIAGNOSTICS_TAG, "attempt=$attemptId phase=model_load_start model=$modelId")
-            try {
-                whisperEngine.loadModel(modelPath)
-            } catch (error: Exception) {
-                Log.e(
-                    WHISPER_DIAGNOSTICS_TAG,
-                    "attempt=$attemptId phase=model_load_failed durationMs=${android.os.SystemClock.elapsedRealtime() - loadStartedAt}",
-                    error,
-                )
-                mainHandler.post {
-                    if (attemptId != whisperAttemptId || !uiState.isActive) return@post
-                    pauseWhisperPractice("Whisper model loading failed: ${error.message}")
-                }
-                return@execute
-            }
-            Log.d(
-                WHISPER_DIAGNOSTICS_TAG,
-                "attempt=$attemptId phase=model_load_complete durationMs=${android.os.SystemClock.elapsedRealtime() - loadStartedAt}",
-            )
-            mainHandler.post {
-                if (attemptId != whisperAttemptId || !uiState.isActive) return@post
-                startWhisperRecording(language, modelPath, attemptId)
-            }
-        }
-    }
-
-    private fun startWhisperRecording(language: String, modelPath: String, attemptId: Long) {
-        val modelId = uiState.selectedWhisperModelId
-        val recordingStartedAt = android.os.SystemClock.elapsedRealtime()
-        Log.d(WHISPER_DIAGNOSTICS_TAG, "attempt=$attemptId model=$modelId phase=recording_start")
-        updateState { copy(recognitionStatus = "Listening for the translation with Whisper...") }
-        whisperAudioRecorder = WhisperAudioRecorder(
-            endOfSpeechSilenceMillis = recognitionCompleteSilenceMillis(
-                uiState.recognitionCompleteSilenceHalfSeconds,
-            ),
-            onRecorded = { audio ->
-                val recordingDurationMs = android.os.SystemClock.elapsedRealtime() - recordingStartedAt
-                val audioDurationMs = audio.size * 1_000L / 16_000L
-                Log.d(
-                    WHISPER_DIAGNOSTICS_TAG,
-                    "attempt=$attemptId phase=recording_complete recordingMs=$recordingDurationMs audioMs=$audioDurationMs",
-                )
-                mainHandler.post {
-                    if (attemptId != whisperAttemptId || !uiState.isActive) return@post
-                    whisperAudioRecorder = null
-                    updateState { copy(recognitionStatus = "Whisper is preparing the audio...") }
-                    val question = uiState.currentQuestion
-                    val confirmationEnabled = uiState.whisperConfirmationEnabled
-                    val initialPrompt = if (confirmationEnabled) whisperInitialPrompt(question) else ""
-                    startWhisperProgressTicker(attemptId)
-                    val transcriptionQueuedAt = android.os.SystemClock.elapsedRealtime()
-                    whisperExecutor.execute {
-                        val workerStartedAt = android.os.SystemClock.elapsedRealtime()
-                        Log.d(
-                            WHISPER_DIAGNOSTICS_TAG,
-                            "attempt=$attemptId phase=transcription_start queueMs=${workerStartedAt - transcriptionQueuedAt}",
-                        )
-                        val transcriptionStartedAt = workerStartedAt
-                        val transcription = try {
-                            whisperEngine.transcribe(
-                                attemptId = attemptId,
-                                modelPath = modelPath,
-                                audio = audio,
-                                language = Locale.forLanguageTag(language).language.ifBlank { "en" },
-                                initialPrompt = initialPrompt,
-                                onProgress = {
-                                    whisperInferenceStarted = true
-                                },
-                            )
-                        } catch (error: Exception) {
-                            Log.e(
-                                WHISPER_DIAGNOSTICS_TAG,
-                                "attempt=$attemptId phase=transcription_failed durationMs=${android.os.SystemClock.elapsedRealtime() - transcriptionStartedAt}",
-                                error,
-                            )
-                            mainHandler.post {
-                                if (attemptId != whisperAttemptId || !uiState.isActive) return@post
-                                stopWhisperProgressTicker()
-                                pauseWhisperPractice("Whisper recognition failed: ${error.message}")
-                            }
-                            return@execute
-                        }
-                        Log.d(
-                            WHISPER_DIAGNOSTICS_TAG,
-                            "attempt=$attemptId phase=transcription_complete durationMs=${android.os.SystemClock.elapsedRealtime() - transcriptionStartedAt} resultChars=${transcription.length}",
-                        )
-                        mainHandler.post {
-                            if (attemptId != whisperAttemptId || !uiState.isActive) return@post
-                            stopWhisperProgressTicker()
-                            if (transcription.isBlank()) {
-                                updateState { copy(recognitionStatus = "Whisper returned no speech. Listening again...") }
-                                startListening(uiState.currentAnswerRecognitionLanguage)
-                            } else if (confirmationEnabled) {
-                                checkAnswer(listOf(arrayListOf(transcription)))
-                            } else {
-                                handleRecognition(listOf(arrayListOf(transcription)))
-                            }
-                        }
-                    }
-                }
-            },
-            onError = { message ->
-                mainHandler.post {
-                    if (attemptId != whisperAttemptId || !uiState.isActive) return@post
-                    whisperAudioRecorder = null
-                    if (message.startsWith("No speech detected")) {
-                        updateState { copy(recognitionStatus = "No speech was recognized. Listening again...") }
-                        startListening(uiState.currentAnswerRecognitionLanguage)
-                    } else {
-                        pauseWhisperPractice(message)
-                    }
-                }
-            },
-        ).also { it.start() }
-    }
-
-    private fun pauseWhisperPractice(message: String) {
-        cancelActiveWhisperAttempt()
-        whisperAudioRecorder?.close()
-        whisperAudioRecorder = null
-        stopPracticeService()
-        updateState {
-            copy(
-                isActive = false,
-                isPaused = true,
-                recognitionStatus = message,
-            )
-        }
-    }
-
-    private fun startWhisperProgressTicker(attemptId: Long) {
-        stopWhisperProgressTicker()
-        whisperInferenceStarted = false
-        val startedAt = android.os.SystemClock.elapsedRealtime()
-        val ticker = object : Runnable {
-            override fun run() {
-                if (attemptId != whisperAttemptId || !uiState.isActive) {
-                    stopWhisperProgressTicker()
-                    return
-                }
-                val elapsedSeconds =
-                    (android.os.SystemClock.elapsedRealtime() - startedAt) / 1_000
-                val status = if (!whisperInferenceStarted) {
-                    "Whisper is preparing audio (${elapsedSeconds}s)..."
-                } else {
-                    "Whisper is processing audio (${elapsedSeconds}s)..."
-                }
-                updateState { copy(recognitionStatus = status) }
-                mainHandler.postDelayed(this, WHISPER_PROGRESS_UPDATE_INTERVAL_MILLIS)
-            }
-        }
-        whisperProgressTicker = ticker
-        mainHandler.postDelayed(ticker, WHISPER_PROGRESS_UPDATE_INTERVAL_MILLIS)
-    }
-
-    private fun stopWhisperProgressTicker() {
-        whisperProgressTicker?.let(mainHandler::removeCallbacks)
-        whisperProgressTicker = null
-        whisperInferenceStarted = false
-    }
-
-    private fun cancelActiveWhisperAttempt() {
-        val cancelledAttemptId = whisperAttemptId
-        whisperAttemptId = cancelledAttemptId + 1
-        whisperEngine.cancelTranscription(cancelledAttemptId)
-        stopWhisperProgressTicker()
-    }
-
-    private fun canUseSelectedWhisperModel(): Boolean {
-        if (uiState.selectedWhisperModelId == WhisperModelCatalog.CUSTOM_MODEL_ID) {
-            return getWhisperModelPath() != null
-        }
-        val model = WhisperModelCatalog.find(uiState.selectedWhisperModelId) ?: return false
-        return model.bundled || isWhisperModelInstalled(model)
-    }
-
-    private fun getWhisperModelPath(): String? {
-        if (uiState.selectedWhisperModelId == WhisperModelCatalog.CUSTOM_MODEL_ID) {
-            return getPreferences(MODE_PRIVATE).getString(WHISPER_MODEL_PATH_KEY, null)
-                ?.takeIf { File(it).isFile && File(it).length() >= MINIMUM_WHISPER_MODEL_BYTES }
-        }
-        val model = WhisperModelCatalog.find(uiState.selectedWhisperModelId) ?: return null
-        return whisperModelFile(model).takeIf { isWhisperModelInstalled(model) }?.absolutePath
-    }
-
-    private fun prepareBundledWhisperModel(model: WhisperModelOption, language: String) {
-        if (bundledWhisperModelPreparing) return
-        bundledWhisperModelPreparing = true
-        updateState {
-            copy(recognitionStatus = "Подготовка встроенной модели Whisper. Это нужно сделать один раз...")
-        }
-        whisperExecutor.execute {
-            val target = whisperModelFile(model)
-            val temporary = File(target.parentFile, "${model.fileName}.part")
-            try {
-                target.parentFile?.mkdirs()
-                assets.open("$WHISPER_ASSETS_DIRECTORY/${model.fileName}").use { input ->
-                    temporary.outputStream().buffered().use { output -> input.copyTo(output) }
-                }
-                check(temporary.length() >= model.minimumBytes && whisperModelSha1(temporary) == model.sha1) {
-                    "Встроенная модель Whisper не прошла проверку целостности."
-                }
-                Files.move(
-                    temporary.toPath(),
-                    target.toPath(),
-                    StandardCopyOption.REPLACE_EXISTING,
-                    StandardCopyOption.ATOMIC_MOVE,
-                )
-                mainHandler.post {
-                    bundledWhisperModelPreparing = false
-                    updateState {
-                        copy(
-                            installedWhisperModelIds = installedWhisperModelIds + model.id,
-                            recognitionStatus = "Встроенная модель готова. Продолжаем распознавание...",
-                        )
-                    }
-                    if (uiState.isActive) startWhisperListening(language)
-                }
-            } catch (error: Exception) {
-                temporary.delete()
-                mainHandler.post {
-                    bundledWhisperModelPreparing = false
-                    pauseWhisperPractice(
-                        "Не удалось подготовить встроенную Whisper-модель: " +
-                            (error.message ?: error.javaClass.simpleName),
-                    )
-                }
             }
         }
     }
@@ -3374,11 +2281,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
         finishRecognitionSupportCheck()
         val hadActiveAttempt = activeRecognitionAttemptId != null
         recognitionAttemptId++
-        cancelActiveWhisperAttempt()
-        voskAttemptId++
-        releaseVoskRecognition()
-        whisperAudioRecorder?.close()
-        whisperAudioRecorder = null
         activeRecognitionAttemptId = null
         if (hadActiveAttempt) speechRecognizer?.cancel()
     }
@@ -3551,17 +2453,38 @@ class MainActivity : androidx.activity.ComponentActivity() {
         assetPath: String,
         hierarchyId: Long,
         questionId: Long?,
-        prompt: String,
-        translation: String,
-        cefr: String,
-        frequency: Int,
-        isWord: Boolean,
+        question: Phrase,
     ): Boolean {
         return runCatching {
             if (questionId == null) {
-                practiceDatabase.addQuestion(prompt, translation, cefr, isWord, hierarchyId, frequency)
+                practiceDatabase.addQuestion(
+                    prompt = question.prompt,
+                    translation = question.translation,
+                    cefr = question.cefr,
+                    isWord = question.isWord,
+                    hierarchyId = question.hierarchyId ?: hierarchyId,
+                    frequency = question.frequency,
+                    acceptedTranslations = question.acceptedTranslations,
+                    active = question.active,
+                    errorCount = question.errorCount,
+                    passiveErrorCount = question.passiveErrorCount,
+                )
             } else {
-                check(practiceDatabase.updateQuestion(questionId, prompt, translation, cefr, hierarchyId, frequency)) {
+                check(
+                    practiceDatabase.updateQuestion(
+                        questionId = questionId,
+                        prompt = question.prompt,
+                        translation = question.translation,
+                        acceptedTranslations = question.acceptedTranslations,
+                        cefr = question.cefr,
+                        isWord = question.isWord,
+                        hierarchyId = question.hierarchyId,
+                        active = question.active,
+                        frequency = question.frequency,
+                        errorCount = question.errorCount,
+                        passiveErrorCount = question.passiveErrorCount,
+                    ),
+                ) {
                     "Question $questionId no longer exists."
                 }
             }
@@ -3573,15 +2496,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
     }
 
     private fun loadDictionaryQuestionIds(hierarchyId: Long): List<Long> =
-        practiceDatabase.loadQuestionIdsForHierarchy(
-            hierarchyId,
-            passive = allAssetFiles(uiState.assetHierarchy)
-                .firstOrNull { it.id == hierarchyId }
-                ?.let { file ->
-                    uiState.directionReversedByAssetPath[file.assetPath] == true &&
-                        dictionaryLanguageCode(file.assetPath) in setOf("EN", "DE")
-                } == true,
-        )
+        practiceDatabase.loadEditableQuestionIdsForHierarchy(hierarchyId)
 
     private fun loadWordReportCount(
         hierarchyId: Long,
@@ -3671,12 +2586,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
         cancelRecognition()
         cancelSpeech()
         stopPracticeService()
-        whisperExecutor.execute { whisperEngine.close() }
-        whisperExecutor.shutdown()
-        whisperModelExecutor.shutdown()
-        voskExecutor.execute { voskEngine.close() }
-        voskExecutor.shutdown()
-        voskModelExecutor.shutdown()
         speechRecognizer?.destroy()
         speechRecognizer = null
         textToSpeech?.shutdown()
@@ -3699,20 +2608,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
         private const val STUDY_RECOGNITION_LANGUAGE_KEY_PREFIX = "voicePractice.studyRecognitionLanguage"
         private const val STUDY_VOICE_KEY_PREFIX = "voicePractice.studyVoice"
         private const val OFFLINE_RECOGNITION_KEY = "voicePractice.offlineRecognition"
-        private const val WHISPER_RECOGNITION_KEY = "voicePractice.whisperRecognition"
-        private const val WHISPER_CONFIRMATION_KEY = "voicePractice.whisperConfirmation"
-        private const val VOSK_RECOGNITION_KEY = "voicePractice.voskRecognition"
-        private const val VOSK_CONFIRMATION_KEY = "voicePractice.voskConfirmation"
-        private const val VOSK_SELECTED_MODEL_KEY = "voicePractice.voskSelectedModel"
-        private const val VOSK_MODELS_DIRECTORY = "vosk-models"
-        private const val WHISPER_SELECTED_MODEL_KEY = "voicePractice.whisperSelectedModel"
-        private const val WHISPER_MODEL_PATH_KEY = "voicePractice.whisperModelPath"
-        private const val WHISPER_MODEL_NAME_KEY = "voicePractice.whisperModelName"
-        private const val WHISPER_MODEL_FILE_NAME = "whisper-model.bin"
-        private const val WHISPER_MODELS_DIRECTORY = "whisper-models"
-        private const val WHISPER_ASSETS_DIRECTORY = "whisper"
-        private const val WHISPER_PROGRESS_UPDATE_INTERVAL_MILLIS = 1_000L
-        private const val MINIMUM_WHISPER_MODEL_BYTES = 1_000_000L
         private const val SEGMENTED_RECOGNITION_KEY = "voicePractice.segmentedRecognition"
         private const val RECOGNITION_COMPLETE_SILENCE_KEY = "voicePractice.recognitionCompleteSilenceHalfSeconds"
         private const val LEGACY_RECOGNITION_SILENCE_KEY = "voicePractice.answerCheckDelayHalfSeconds"
@@ -3738,15 +2633,6 @@ private fun VoicePracticeScreen(
     onChooseStudyVoice: (String, String) -> Unit,
     onChooseStudyRecognitionLanguage: (String, String) -> Unit,
     onOfflineRecognitionChange: (Boolean) -> Unit,
-    onWhisperRecognitionChange: (Boolean) -> Unit,
-    onWhisperConfirmationChange: (Boolean) -> Unit,
-    onSelectWhisperModel: (String) -> Unit,
-    onDownloadWhisperModel: (String) -> Unit,
-    onImportWhisperModel: () -> Unit,
-    onVoskRecognitionChange: (Boolean) -> Unit,
-    onVoskConfirmationChange: (Boolean) -> Unit,
-    onSelectVoskModel: (String) -> Unit,
-    onDownloadVoskModel: (String) -> Unit,
     onSegmentedRecognitionChange: (Boolean) -> Unit,
     onRecognitionSilenceChange: (Int) -> Unit,
     onMistakeRepetitionsChange: (Int) -> Unit,
@@ -3756,7 +2642,7 @@ private fun VoicePracticeScreen(
     onSelectReportDictionary: (WordCefrReport, String) -> Unit,
     onLoadDictionaryQuestionIds: (Long) -> List<Long>,
     onLoadDictionaryQuestion: (Long) -> Phrase?,
-    onSaveDictionaryQuestion: (String, Long, Long?, String, String, String, Int, Boolean) -> Boolean,
+    onSaveDictionaryQuestion: (String, Long, Long?, Phrase) -> Boolean,
     onToggleDictionaryDirection: (String) -> Unit,
     onShowHistoryDetails: (Long, Boolean) -> Unit,
     onLoadTestFilterSessions: (List<Long>) -> List<TestFilterSession>,
@@ -3773,21 +2659,12 @@ private fun VoicePracticeScreen(
     var commandsOpen by remember { mutableStateOf(false) }
     var reportsOpen by remember { mutableStateOf(false) }
     var selectedWordReport by remember { mutableStateOf<WordCefrReport?>(null) }
-    var whisperLicenseOpen by remember { mutableStateOf(false) }
     var restoreConfirmationOpen by remember { mutableStateOf(false) }
     val selectedDictionaryPaths = selectedAssetPaths(state.assetHierarchy).sorted()
     val filterStorageKey = remember(selectedDictionaryPaths) {
         "voicePractice.savedTestFilters.${selectedDictionaryPaths.joinToString("|")}"
     }
     var selectedTestFilter by remember(filterStorageKey) { mutableStateOf<TestFilter?>(null) }
-    val context = LocalContext.current
-    val whisperLicense = remember(context) {
-        val softwareLicense = context.resources.openRawResource(R.raw.whisper_cpp_license)
-            .bufferedReader().use { it.readText() }
-        val modelLicense = context.resources.openRawResource(R.raw.openai_whisper_license)
-            .bufferedReader().use { it.readText() }
-        "whisper.cpp\n\n$softwareLicense\n\nWhisper model\n\n$modelLicense"
-    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -3989,230 +2866,6 @@ private fun VoicePracticeScreen(
                         fontSize = 11.sp,
                         lineHeight = 16.sp,
                     )
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Vosk recognition", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "Local speech recognition using a downloadable Vosk model.",
-                                color = Muted,
-                                fontSize = 11.sp,
-                                lineHeight = 16.sp,
-                            )
-                        }
-                        Switch(
-                            checked = state.voskRecognitionEnabled,
-                            onCheckedChange = onVoskRecognitionChange,
-                        )
-                    }
-                    Text(
-                        state.voskModelStatus,
-                        color = if (state.voskModelStatus.startsWith("Не удалось")) Coral else GreenDark,
-                        fontSize = 11.sp,
-                        lineHeight = 16.sp,
-                    )
-                    VoskModelCatalog.models.forEach { model ->
-                        val installed = model.id in state.installedVoskModelIds
-                        val selected = model.id == state.selectedVoskModelId
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text(
-                                    "${model.title} · ${model.size}" +
-                                        when {
-                                            model.bundled -> " · встроена в APK"
-                                            model.id == VoskModelCatalog.DEFAULT_MODEL_ID -> " · по умолчанию"
-                                            else -> ""
-                                        },
-                                    color = Ink,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                Text(
-                                    "Модель для языка ${model.languageCode}.",
-                                    color = Muted,
-                                    fontSize = 10.sp,
-                                )
-                            }
-                            when {
-                                selected && (installed || model.bundled) ->
-                                    Text("Выбрана", color = GreenDark, fontSize = 11.sp)
-                                installed -> TextButton(onClick = { onSelectVoskModel(model.id) }) {
-                                    Text("Выбрать", color = GreenDark)
-                                }
-                                else -> TextButton(
-                                    onClick = { onDownloadVoskModel(model.id) },
-                                    enabled = state.voskDownloadingModelId == null,
-                                ) {
-                                    Text("Скачать", color = GreenDark)
-                                }
-                            }
-                        }
-                    }
-                    if (state.voskDownloadingModelId != null) {
-                        state.voskDownloadProgress?.let { progress ->
-                            LinearProgressIndicator(
-                                progress = { progress },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        } ?: LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Vosk hint mode", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "Constrain recognition to accepted translations and voice commands. Off uses free recognition.",
-                                color = Muted,
-                                fontSize = 11.sp,
-                                lineHeight = 16.sp,
-                            )
-                        }
-                        Switch(
-                            checked = state.voskConfirmationEnabled,
-                            onCheckedChange = onVoskConfirmationChange,
-                            enabled = state.voskRecognitionEnabled,
-                        )
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Whisper recognition", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "Uses the Speech completion silence setting; 12 seconds is only a safety limit. Transcription shows progress.",
-                                color = Muted,
-                                fontSize = 11.sp,
-                                lineHeight = 16.sp,
-                            )
-                        }
-                        Switch(
-                            checked = state.whisperRecognitionEnabled,
-                            onCheckedChange = onWhisperRecognitionChange,
-                        )
-                    }
-                    Text(
-                        "Модель: ${state.whisperModelName}. ${state.whisperModelStatus}",
-                        color = if (state.whisperModelStatus.startsWith("Не удалось")) Coral else GreenDark,
-                        fontSize = 11.sp,
-                        lineHeight = 16.sp,
-                    )
-                    Text(
-                        "Выберите установленную модель или скачайте другую. Все модели ниже поддерживают русский язык.",
-                        color = Muted,
-                        fontSize = 11.sp,
-                        lineHeight = 16.sp,
-                    )
-                    WhisperModelCatalog.models.forEach { model ->
-                        val installed = model.id in state.installedWhisperModelIds
-                        val selected = model.id == state.selectedWhisperModelId
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text(
-                                    "${model.title} · ${model.size}" +
-                                        if (model.bundled) " · в приложении" else "",
-                                    color = Ink,
-                                    fontSize = 12.sp,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                Text(model.description, color = Muted, fontSize = 10.sp, lineHeight = 14.sp)
-                            }
-                            when {
-                                selected -> Text("Выбрана", color = GreenDark, fontSize = 11.sp)
-                                installed -> TextButton(
-                                    onClick = { onSelectWhisperModel(model.id) },
-                                ) {
-                                    Text("Выбрать", color = GreenDark)
-                                }
-                                else -> TextButton(
-                                    onClick = { onDownloadWhisperModel(model.id) },
-                                    enabled = state.whisperDownloadingModelId == null,
-                                ) {
-                                    Text("Скачать", color = GreenDark)
-                                }
-                            }
-                        }
-                    }
-                    if (WhisperModelCatalog.CUSTOM_MODEL_ID in state.installedWhisperModelIds) {
-                        val selected =
-                            state.selectedWhisperModelId == WhisperModelCatalog.CUSTOM_MODEL_ID
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
-                                Text(
-                                    "Своя модель · ${state.customWhisperModelName ?: "импортирована"}",
-                                    color = Ink,
-                                    fontSize = 12.sp,
-                                )
-                                Text("Импортированный файл .bin", color = Muted, fontSize = 10.sp)
-                            }
-                            if (selected) {
-                                Text("Выбрана", color = GreenDark, fontSize = 11.sp)
-                            } else {
-                                TextButton(onClick = { onSelectWhisperModel(WhisperModelCatalog.CUSTOM_MODEL_ID) }) {
-                                    Text("Выбрать", color = GreenDark)
-                                }
-                            }
-                        }
-                    }
-                    if (state.whisperDownloadingModelId != null) {
-                        state.whisperDownloadProgress?.let { progress ->
-                            LinearProgressIndicator(
-                                progress = { progress },
-                                modifier = Modifier.fillMaxWidth(),
-                            )
-                        } ?: LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
-                        Text(
-                            state.whisperModelStatus,
-                            color = GreenDark,
-                            fontSize = 11.sp,
-                            lineHeight = 16.sp,
-                        )
-                    }
-                    TextButton(onClick = onImportWhisperModel) {
-                        Text("Импортировать свою .bin-модель…", color = GreenDark)
-                    }
-                    TextButton(onClick = { whisperLicenseOpen = true }) {
-                        Text("Лицензии whisper.cpp и модели", color = GreenDark)
-                    }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Whisper confirmation mode", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "Prompt Whisper with the accepted answer, then check its transcript with the existing answer matcher.",
-                                color = Muted,
-                                fontSize = 11.sp,
-                                lineHeight = 16.sp,
-                            )
-                        }
-                        Switch(
-                            checked = state.whisperConfirmationEnabled,
-                            onCheckedChange = onWhisperConfirmationChange,
-                            enabled = state.whisperRecognitionEnabled,
-                        )
-                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
@@ -4646,21 +3299,6 @@ private fun VoicePracticeScreen(
             },
             dismissButton = {
                 TextButton(onClick = { editorOpen = false }) { Text("Cancel") }
-            },
-        )
-    }
-    if (whisperLicenseOpen) {
-        AlertDialog(
-            onDismissRequest = { whisperLicenseOpen = false },
-            title = { Text("Лицензии Whisper") },
-            text = {
-                Text(
-                    whisperLicense,
-                    modifier = Modifier.heightIn(max = 400.dp).verticalScroll(rememberScrollState()),
-                )
-            },
-            confirmButton = {
-                TextButton(onClick = { whisperLicenseOpen = false }) { Text("Close") }
             },
         )
     }
@@ -5266,7 +3904,7 @@ private fun AssetDictionaryScreen(
     onHierarchyChanged: (List<HierarchyNode>) -> Unit,
     onLoadQuestionIds: (Long) -> List<Long>,
     onLoadQuestion: (Long) -> Phrase?,
-    onSaveQuestion: (String, Long, Long?, String, String, String, Int, Boolean) -> Boolean,
+    onSaveQuestion: (String, Long, Long?, Phrase) -> Boolean,
     onToggleDirection: (String) -> Unit,
     state: PracticeUiState,
     onChooseStudyVoice: (String, String) -> Unit,
@@ -5446,19 +4084,16 @@ private fun AssetDictionaryScreen(
             DictionaryQuestionDialog(
                 question = questionBeingEdited,
                 isWord = isWord,
+                initialHierarchyId = file.id,
                 onDismiss = { questionEditorOpen = false },
-                onSave = { prompt, translation, cefr, frequency ->
+                onSave = { question ->
                     val hierarchyId = file.id
                     if (hierarchyId == null) return@DictionaryQuestionDialog false
                     val saved = onSaveQuestion(
                         file.assetPath,
                         hierarchyId,
                         questionBeingEdited?.questionId,
-                        prompt,
-                        translation,
-                        cefr,
-                        frequency,
-                        isWord,
+                        question,
                     )
                     if (saved) {
                         questionEditorOpen = false
@@ -5531,39 +4166,59 @@ private fun AssetDictionaryQuestionRow(
 private fun DictionaryQuestionDialog(
     question: Phrase?,
     isWord: Boolean,
+    initialHierarchyId: Long?,
     onDismiss: () -> Unit,
-    onSave: (String, String, String, Int) -> Boolean,
+    onSave: (Phrase) -> Boolean,
 ) {
     var prompt by remember(question?.questionId, isWord) { mutableStateOf(question?.prompt.orEmpty()) }
     var translation by remember(question?.questionId, isWord) { mutableStateOf(question?.translation.orEmpty()) }
+    var acceptedTranslations by remember(question?.questionId, isWord) {
+        mutableStateOf(question?.acceptedTranslations?.joinToString(" | ").orEmpty())
+    }
     var cefr by remember(question?.questionId, isWord) { mutableStateOf(question?.cefr ?: "A1") }
+    var word by remember(question?.questionId, isWord) { mutableStateOf(question?.isWord ?: isWord) }
+    var active by remember(question?.questionId, isWord) { mutableStateOf(question?.active ?: true) }
+    var hierarchyId by remember(question?.questionId, isWord) {
+        mutableStateOf((question?.hierarchyId ?: initialHierarchyId)?.toString().orEmpty())
+    }
     var frequency by remember(question?.questionId, isWord) {
         mutableStateOf(question?.frequency?.toString() ?: "0")
     }
-    var frequencyError by remember(question?.questionId, isWord) { mutableStateOf<String?>(null) }
+    var errorCount by remember(question?.questionId, isWord) {
+        mutableStateOf(question?.errorCount?.toString() ?: PracticeDatabase.UNANSWERED_ERROR_COUNT.toString())
+    }
+    var passiveErrorCount by remember(question?.questionId, isWord) {
+        mutableStateOf(question?.passiveErrorCount?.toString() ?: PracticeDatabase.UNANSWERED_ERROR_COUNT.toString())
+    }
+    var formError by remember(question?.questionId, isWord) { mutableStateOf<String?>(null) }
     var cefrManuallySelected by remember(question?.questionId, isWord) { mutableStateOf(question != null) }
     AlertDialog(
         onDismissRequest = onDismiss,
         title = { Text(if (question == null) "Add ${if (isWord) "word" else "phrase"}" else "Edit ${if (isWord) "word" else "phrase"}") },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier.heightIn(max = 480.dp).verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                question?.questionId?.let { id ->
+                    Text("ID: $id (read-only)", color = Muted, fontSize = 12.sp)
+                }
                 OutlinedTextField(
                     value = prompt,
                     onValueChange = { prompt = it },
                     label = { Text(if (isWord) "Word" else "Phrase") },
                     singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
                     value = frequency,
                     onValueChange = {
                         frequency = it
-                        frequencyError = null
+                        formError = null
                     },
                     label = { Text("Frequency") },
-                    supportingText = {
-                        frequencyError?.let { Text(it, color = Coral) }
-                    },
                     singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
                 )
                 OutlinedTextField(
                     value = translation,
@@ -5575,6 +4230,14 @@ private fun DictionaryQuestionDialog(
                     },
                     label = { Text("Translation") },
                     singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = acceptedTranslations,
+                    onValueChange = { acceptedTranslations = it; formError = null },
+                    label = { Text("Accepted translations (separate with |)") },
+                    minLines = 2,
+                    modifier = Modifier.fillMaxWidth(),
                 )
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("CEFR", color = Muted, modifier = Modifier.padding(end = 8.dp))
@@ -5587,17 +4250,94 @@ private fun DictionaryQuestionDialog(
                         },
                     )
                 }
+                OutlinedTextField(
+                    value = hierarchyId,
+                    onValueChange = { hierarchyId = it; formError = null },
+                    label = { Text("HIERARHY_ID (blank = none)") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = errorCount,
+                    onValueChange = { errorCount = it; formError = null },
+                    label = { Text("ERROR_COUNT") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                OutlinedTextField(
+                    value = passiveErrorCount,
+                    onValueChange = { passiveErrorCount = it; formError = null },
+                    label = { Text("ERROR_COUNT_PASSIVE") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("IS_WORD", color = Ink)
+                    Switch(checked = word, onCheckedChange = { word = it })
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text("ACTIVE", color = Ink)
+                    Switch(checked = active, onCheckedChange = { active = it })
+                }
+                Text(
+                    "999999999 means unanswered for error counters.",
+                    color = Muted,
+                    fontSize = 11.sp,
+                )
+                formError?.let { Text(it, color = Coral, fontSize = 12.sp) }
             }
         },
         confirmButton = {
             TextButton(
-                enabled = prompt.isNotBlank() && translation.isNotBlank(),
+                enabled = prompt.isNotBlank() && translation.isNotBlank() && cefr in CefrEstimator.levels,
                 onClick = {
+                    val parsedHierarchyId = hierarchyId.takeIf(String::isNotBlank)?.toLongOrNull()
                     val parsedFrequency = frequency.toIntOrNull()
-                    if (parsedFrequency == null || parsedFrequency < 0) {
-                        frequencyError = "Enter a non-negative integer."
-                    } else {
-                        onSave(prompt, translation, cefr, parsedFrequency)
+                    val parsedErrorCount = errorCount.toIntOrNull()
+                    val parsedPassiveErrorCount = passiveErrorCount.toIntOrNull()
+                    when {
+                        hierarchyId.isNotBlank() && parsedHierarchyId == null ->
+                            formError = "HIERARHY_ID must be a positive integer or blank."
+                        parsedHierarchyId != null && parsedHierarchyId <= 0L ->
+                            formError = "HIERARHY_ID must be a positive integer or blank."
+                        parsedFrequency == null || parsedFrequency < 0 ->
+                            formError = "Frequency must be a non-negative integer."
+                        parsedErrorCount == null ||
+                            parsedErrorCount !in 0..PracticeDatabase.UNANSWERED_ERROR_COUNT ->
+                            formError = "ERROR_COUNT must be between 0 and ${PracticeDatabase.UNANSWERED_ERROR_COUNT}."
+                        parsedPassiveErrorCount == null ||
+                            parsedPassiveErrorCount !in 0..PracticeDatabase.UNANSWERED_ERROR_COUNT ->
+                            formError = "ERROR_COUNT_PASSIVE must be between 0 and ${PracticeDatabase.UNANSWERED_ERROR_COUNT}."
+                        else -> {
+                            val parsedAcceptedTranslations = acceptedTranslations
+                                .split('|')
+                                .map(String::trim)
+                                .filter(String::isNotEmpty)
+                                .ifEmpty { listOf(translation.trim()) }
+                            onSave(
+                                Phrase(
+                                    prompt = prompt.trim(),
+                                    translation = translation.trim(),
+                                    acceptedTranslations = parsedAcceptedTranslations,
+                                    questionId = question?.questionId,
+                                    cefr = cefr,
+                                    isWord = word,
+                                    frequency = checkNotNull(parsedFrequency),
+                                    errorCount = checkNotNull(parsedErrorCount),
+                                    passiveErrorCount = checkNotNull(parsedPassiveErrorCount),
+                                    hierarchyId = parsedHierarchyId,
+                                    active = active,
+                                ),
+                            )
+                        }
                     }
                 },
             ) {

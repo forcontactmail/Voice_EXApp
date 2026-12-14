@@ -218,20 +218,31 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
         isWord: Boolean,
         hierarchyId: Long? = null,
         frequency: Int = 0,
+        acceptedTranslations: List<String> = listOf(translation),
+        active: Boolean = true,
+        errorCount: Int = UNANSWERED_ERROR_COUNT,
+        passiveErrorCount: Int = UNANSWERED_ERROR_COUNT,
     ): Long {
         require(prompt.isNotBlank()) { "Question text cannot be empty." }
         require(translation.isNotBlank()) { "Translation cannot be empty." }
         require(cefr in CefrEstimator.levels) { "Invalid CEFR level." }
         require(frequency >= 0) { "Frequency cannot be negative." }
+        require(acceptedTranslations.isNotEmpty() && acceptedTranslations.all(String::isNotBlank)) {
+            "At least one accepted translation is required."
+        }
+        require(errorCount in 0..UNANSWERED_ERROR_COUNT) { "Invalid active error count." }
+        require(passiveErrorCount in 0..UNANSWERED_ERROR_COUNT) { "Invalid passive error count." }
         val values = ContentValues().apply {
             put("QTEXT", prompt.trim())
             put("TRANSLATION", translation.trim())
-            put("ACCEPTED_TRANSLATIONS", encodeTranslations(listOf(translation.trim())))
+            put("ACCEPTED_TRANSLATIONS", encodeTranslations(acceptedTranslations.map(String::trim)))
             put("CEFR", cefr)
             put("IS_WORD", if (isWord) 1 else 0)
             put("HIERARHY_ID", hierarchyId)
-            put("ACTIVE", 1)
+            put("ACTIVE", if (active) 1 else 0)
             put("FREQUENCY", frequency)
+            put("ERROR_COUNT", errorCount)
+            put("ERROR_COUNT_PASSIVE", passiveErrorCount)
         }
         return writableDatabase.insertOrThrow("QUESTIONS", null, values)
     }
@@ -240,40 +251,36 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
         questionId: Long,
         prompt: String,
         translation: String,
+        acceptedTranslations: List<String>,
         cefr: String,
+        isWord: Boolean,
         hierarchyId: Long? = null,
+        active: Boolean,
         frequency: Int = 0,
+        errorCount: Int,
+        passiveErrorCount: Int,
     ): Boolean {
         require(prompt.isNotBlank()) { "Question text cannot be empty." }
         require(translation.isNotBlank()) { "Translation cannot be empty." }
         require(cefr in CefrEstimator.levels) { "Invalid CEFR level." }
         require(frequency >= 0) { "Frequency cannot be negative." }
-        val db = writableDatabase
-        val acceptedTranslations = db.query(
-            "QUESTIONS",
-            arrayOf("TRANSLATION", "ACCEPTED_TRANSLATIONS"),
-            "ID = ?",
-            arrayOf(questionId.toString()),
-            null,
-            null,
-            null,
-        ).use { cursor ->
-            if (!cursor.moveToFirst()) return false
-            val previousTranslation = cursor.getString(0)
-            val existingTranslations = decodeTranslations(cursor.getString(1))
-            if (previousTranslation == translation.trim()) {
-                existingTranslations
-            } else {
-                listOf(translation.trim()) + existingTranslations.drop(1)
-            }
+        require(acceptedTranslations.isNotEmpty() && acceptedTranslations.all(String::isNotBlank)) {
+            "At least one accepted translation is required."
         }
+        require(errorCount in 0..UNANSWERED_ERROR_COUNT) { "Invalid active error count." }
+        require(passiveErrorCount in 0..UNANSWERED_ERROR_COUNT) { "Invalid passive error count." }
+        val db = writableDatabase
         val values = ContentValues().apply {
             put("QTEXT", prompt.trim())
             put("TRANSLATION", translation.trim())
-            put("ACCEPTED_TRANSLATIONS", encodeTranslations(acceptedTranslations))
+            put("ACCEPTED_TRANSLATIONS", encodeTranslations(acceptedTranslations.map(String::trim)))
             put("CEFR", cefr)
+            put("IS_WORD", if (isWord) 1 else 0)
             put("HIERARHY_ID", hierarchyId)
+            put("ACTIVE", if (active) 1 else 0)
             put("FREQUENCY", frequency)
+            put("ERROR_COUNT", errorCount)
+            put("ERROR_COUNT_PASSIVE", passiveErrorCount)
         }
         return db.update("QUESTIONS", values, "ID = ?", arrayOf(questionId.toString())) == 1
     }
@@ -445,12 +452,27 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
             passiveHierarchyIds = if (passive) listOf(hierarchyId) else emptyList(),
         )
 
+    fun loadEditableQuestionIdsForHierarchy(hierarchyId: Long): List<Long> =
+        readableDatabase.query(
+            "QUESTIONS",
+            arrayOf("ID"),
+            "HIERARHY_ID = ?",
+            arrayOf(hierarchyId.toString()),
+            null,
+            null,
+            "ID",
+        ).use { cursor ->
+            buildList {
+                while (cursor.moveToNext()) add(cursor.getLong(0))
+            }
+        }
+
     fun loadQuestion(questionId: Long): Phrase? =
         readableDatabase.query(
             "QUESTIONS",
             arrayOf(
                 "ID", "QTEXT", "TRANSLATION", "ACCEPTED_TRANSLATIONS", "CEFR",
-                "IS_WORD", "FREQUENCY", "ERROR_COUNT", "ERROR_COUNT_PASSIVE", "HIERARHY_ID",
+                "IS_WORD", "HIERARHY_ID", "ACTIVE", "FREQUENCY", "ERROR_COUNT", "ERROR_COUNT_PASSIVE",
             ),
             "ID = ?",
             arrayOf(questionId.toString()),
@@ -469,10 +491,11 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
                     questionId = cursor.getLong(0),
                     cefr = cursor.getString(4),
                     isWord = cursor.getInt(5) != 0,
-                    frequency = cursor.getInt(6),
-                    errorCount = cursor.getInt(7),
-                    passiveErrorCount = cursor.getInt(8),
-                    hierarchyId = cursor.getLong(9).takeUnless { cursor.isNull(9) },
+                    hierarchyId = cursor.getLong(6).takeUnless { cursor.isNull(6) },
+                    active = cursor.getInt(7) != 0,
+                    frequency = cursor.getInt(8),
+                    errorCount = cursor.getInt(9),
+                    passiveErrorCount = cursor.getInt(10),
                 )
             }
         }

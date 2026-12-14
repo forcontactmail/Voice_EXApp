@@ -14,6 +14,7 @@ data class Phrase(
     val errorCount: Int = 0,
     val passiveErrorCount: Int = 0,
     val hierarchyId: Long? = null,
+    val active: Boolean = true,
     val assetPath: String = "",
     val promptLanguageCode: String = "RU",
     val answerLanguageCode: String = "EN",
