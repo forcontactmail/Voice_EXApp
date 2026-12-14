@@ -233,6 +233,7 @@ private data class PracticeUiState(
     val dictionaryStatus: String = "",
     val reportDictionaryAssetPaths: Map<String, String> = emptyMap(),
     val assetHierarchy: List<HierarchyNode> = emptyList(),
+    val backupStatus: String = "",
 ) {
     val activeQuestionCount: Int
         get() = practiceQuestionIds.size
@@ -304,6 +305,16 @@ class MainActivity : androidx.activity.ComponentActivity() {
     private val whisperModelPicker =
         registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
             if (uri != null) importWhisperModel(uri)
+        }
+
+    private val backupCreateLauncher =
+        registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
+            if (uri != null) createPracticeBackup(uri)
+        }
+
+    private val backupRestoreLauncher =
+        registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+            if (uri != null) restorePracticeBackup(uri)
         }
 
     private val microphonePermission = registerForActivityResult(
@@ -400,6 +411,14 @@ class MainActivity : androidx.activity.ComponentActivity() {
                             onResetPractice = ::resetPractice,
                             onImport = ::importPhrases,
                             onSavePhrases = ::savePhrases,
+                            onCreateBackup = {
+                                val timestamp = SimpleDateFormat("yyyy-MM-dd_HHmm", Locale.US)
+                                    .format(Date())
+                                backupCreateLauncher.launch("VoicePractice_$timestamp.voiceex")
+                            },
+                            onRestoreBackup = {
+                                backupRestoreLauncher.launch(arrayOf("application/octet-stream", "application/zip", "*/*"))
+                            },
                             onChooseRussianVoice = { saveVoice(it, true) },
                             onChooseRecognitionLanguage = ::savePrimaryRecognitionLanguage,
                             onChooseStudyVoice = ::saveStudyVoice,
@@ -3401,6 +3420,65 @@ class MainActivity : androidx.activity.ComponentActivity() {
         practiceServiceStarted = false
     }
 
+    private fun createPracticeBackup(uri: Uri) {
+        updateState { copy(backupStatus = "Creating backup...") }
+        val executor = Executors.newSingleThreadExecutor()
+        executor.execute {
+            try {
+                practiceDatabase.checkpoint()
+                contentResolver.openOutputStream(uri, "w")?.use { output ->
+                    PracticeBackup.create(
+                        this,
+                        getPreferences(MODE_PRIVATE),
+                        output,
+                    )
+                } ?: error("Could not open the backup destination.")
+                runOnUiThread {
+                    updateState { copy(backupStatus = "Backup saved successfully.") }
+                }
+            } catch (error: Exception) {
+                Log.e("PracticeBackup", "Could not create backup", error)
+                runOnUiThread {
+                    updateState {
+                        copy(backupStatus = "Could not save backup: ${error.message ?: "unknown error"}")
+                    }
+                }
+            } finally {
+                executor.shutdown()
+            }
+        }
+    }
+
+    private fun restorePracticeBackup(uri: Uri) {
+        stopPractice()
+        stopPracticeService()
+        updateState { copy(backupStatus = "Restoring backup...") }
+        val executor = Executors.newSingleThreadExecutor()
+        executor.execute {
+            try {
+                val backup = contentResolver.openInputStream(uri)?.use { input ->
+                    practiceDatabase.close()
+                    PracticeBackup.restore(this, input)
+                } ?: error("Could not open the selected backup.")
+                PracticeBackup.applyPreferences(getPreferences(MODE_PRIVATE), backup)
+                runOnUiThread {
+                    updateState { copy(backupStatus = "Backup restored. Restarting...") }
+                    recreate()
+                }
+            } catch (error: Exception) {
+                Log.e("PracticeBackup", "Could not restore backup", error)
+                runCatching { practiceDatabase = PracticeDatabase(this) }
+                runOnUiThread {
+                    updateState {
+                        copy(backupStatus = "Could not restore backup: ${error.message ?: "unknown error"}")
+                    }
+                }
+            } finally {
+                executor.shutdown()
+            }
+        }
+    }
+
     private fun importPhrases() {
         openDocument.launch(arrayOf("text/*", "application/octet-stream"))
     }
@@ -3652,6 +3730,8 @@ private fun VoicePracticeScreen(
     onResetPractice: () -> Unit,
     onImport: () -> Unit,
     onSavePhrases: (String) -> Unit,
+    onCreateBackup: () -> Unit,
+    onRestoreBackup: () -> Unit,
     onChooseRussianVoice: (String) -> Unit,
     onChooseRecognitionLanguage: (String) -> Unit,
     onChooseStudyVoice: (String, String) -> Unit,
@@ -3693,6 +3773,7 @@ private fun VoicePracticeScreen(
     var reportsOpen by remember { mutableStateOf(false) }
     var selectedWordReport by remember { mutableStateOf<WordCefrReport?>(null) }
     var whisperLicenseOpen by remember { mutableStateOf(false) }
+    var restoreConfirmationOpen by remember { mutableStateOf(false) }
     val selectedDictionaryPaths = selectedAssetPaths(state.assetHierarchy).sorted()
     val filterStorageKey = remember(selectedDictionaryPaths) {
         "voicePractice.savedTestFilters.${selectedDictionaryPaths.joinToString("|")}"
@@ -4248,6 +4329,63 @@ private fun VoicePracticeScreen(
                         fontSize = 11.sp,
                         lineHeight = 16.sp,
                     )
+                }
+            }
+            Card(
+                colors = CardDefaults.cardColors(containerColor = Color.White),
+                shape = RoundedCornerShape(18.dp),
+            ) {
+                Column(
+                    modifier = Modifier.padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp),
+                ) {
+                    Kicker("DATA")
+                    Text("Backup and restore", color = Ink, fontSize = 22.sp, fontFamily = FontFamily.Serif)
+                    Text(
+                        "Save all dictionary rows, practice history, progress counters, selections and app settings to a backup file. Restoring replaces the current app data.",
+                        color = Muted,
+                        fontSize = 12.sp,
+                        lineHeight = 17.sp,
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        OutlinedButton(onClick = onCreateBackup, modifier = Modifier.weight(1f)) {
+                            Text("Save backup")
+                        }
+                        Button(
+                            onClick = { restoreConfirmationOpen = true },
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(containerColor = Green),
+                        ) {
+                            Text("Restore")
+                        }
+                    }
+                    if (restoreConfirmationOpen) {
+                        AlertDialog(
+                            onDismissRequest = { restoreConfirmationOpen = false },
+                            title = { Text("Restore backup?") },
+                            text = { Text("Current dictionary, history and settings will be replaced by the backup.") },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    restoreConfirmationOpen = false
+                                    onRestoreBackup()
+                                }) {
+                                    Text("Continue", color = Coral)
+                                }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { restoreConfirmationOpen = false }) {
+                                    Text("Cancel", color = GreenDark)
+                                }
+                            },
+                        )
+                    }
+                    if (state.backupStatus.isNotBlank()) {
+                        Text(
+                            state.backupStatus,
+                            color = if (state.backupStatus.startsWith("Could not")) Coral else GreenDark,
+                            fontSize = 12.sp,
+                        )
+                    }
                 }
             }
             Text(

@@ -170,6 +170,12 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
         }
     }
 
+    fun checkpoint() {
+        writableDatabase.rawQuery("PRAGMA wal_checkpoint(FULL)", null).use { cursor ->
+            cursor.moveToFirst()
+        }
+    }
+
     fun replaceActiveQuestions(phrases: List<Phrase>): List<Phrase> {
         val db = writableDatabase
         val result = mutableListOf<Phrase>()
