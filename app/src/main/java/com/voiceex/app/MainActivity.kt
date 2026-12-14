@@ -4261,24 +4261,21 @@ private fun AssetDictionaryQuestionRow(
             ) {
                 Text(loadedQuestion.prompt, color = Ink, fontSize = 14.sp)
                 Text(loadedQuestion.translation, color = Muted, fontSize = 13.sp)
+                Text(
+                    "Frequency ${loadedQuestion.frequency} · Errors " +
+                        "${loadedQuestion.errorCount.takeUnless { it == PracticeDatabase.UNANSWERED_ERROR_COUNT } ?: "—"} · " +
+                        "Passive errors " +
+                        "${loadedQuestion.passiveErrorCount.takeUnless { it == PracticeDatabase.UNANSWERED_ERROR_COUNT } ?: "—"} · " +
+                        loadedQuestion.cefr,
+                    color = GreenDark,
+                    fontSize = 12.sp,
+                )
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.End,
                 ) {
-                    Text(
-                        "Frequency ${loadedQuestion.frequency} · Errors " +
-                            "${loadedQuestion.errorCount.takeUnless { it == PracticeDatabase.UNANSWERED_ERROR_COUNT } ?: "—"} · " +
-                            "Passive errors " +
-                            "${loadedQuestion.passiveErrorCount.takeUnless { it == PracticeDatabase.UNANSWERED_ERROR_COUNT } ?: "—"} · " +
-                            loadedQuestion.cefr,
-                        color = GreenDark,
-                        fontSize = 12.sp,
-                    )
-                    Row {
-                        TextButton(onClick = { onEdit(loadedQuestion) }) { Text("Edit") }
-                        TextButton(onClick = { onDelete(loadedQuestion) }) { Text("Delete") }
-                    }
+                    TextButton(onClick = { onEdit(loadedQuestion) }) { Text("Edit") }
+                    TextButton(onClick = { onDelete(loadedQuestion) }) { Text("Delete") }
                 }
             }
         }
