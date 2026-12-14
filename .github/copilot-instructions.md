@@ -3,8 +3,8 @@
 ## Project
 
 - This is a single-module Android app (`:app`) written in Kotlin with Jetpack Compose.
-- Core technologies are SQLite, Android `SpeechRecognizer`/TTS, Vosk, whisper.cpp/JNI, and `VoicePracticeService`.
-- The project uses JDK 21, Android SDK Platform 35, NDK `26.1.10909125`, CMake `3.22.1`, and Kotlin/Java bytecode target 17.
+- Core technologies are SQLite, Android `SpeechRecognizer`/TTS, and `VoicePracticeService`.
+- The project uses JDK 21, Android SDK Platform 35, and Kotlin/Java bytecode target 17.
 - The Gradle wrapper in this checkout is not executable; run Bash commands such as `bash gradlew <task>`.
 
 ## Build and test commands
@@ -14,17 +14,15 @@
 - Android lint: `bash gradlew :app:lintDebug`
 - Focused test class: `bash gradlew :app:testDebugUnitTest --tests 'com.voiceex.app.PhraseTest'`
 - Focused test method: `bash gradlew :app:testDebugUnitTest --tests 'com.voiceex.app.PhraseTest.parsesMultipleAcceptedTranslations'`
-- Prefer the smallest relevant JVM test. Use lint or `assembleDebug` for Android resources, Compose, packaging, native code, or model integration.
-- `assembleDebug` runs `prepareBundledWhisperModel`, downloads the multilingual Base model if needed, and verifies SHA-1. Native builds use CMake FetchContent; builds may require network access unless dependencies and outputs are cached.
+- Prefer the smallest relevant JVM test. Use lint or `assembleDebug` for Android resources, Compose, or packaging.
 
 ## Code ownership
 
-- `MainActivity.kt` owns Compose UI, practice coordination, settings, service lifecycle, and Android/Vosk/Whisper callbacks. Preserve its callback, activity-state, and stale-attempt guards.
+- `MainActivity.kt` owns Compose UI, practice coordination, settings, service lifecycle, and Android speech-recognition/TTS callbacks. Preserve its callback, activity-state, and stale-attempt guards.
 - `PracticeDatabase.kt` owns SQLite schema, hierarchy, questions, sessions, history, filters, imports, and migrations. Update `docs/database-schema.sql` and `docs/database-schema-ER.png` when the documented schema changes.
 - `Phrase.kt` owns platform-independent parsing, formatting, answer matching, normalization, CEFR helpers, question selection, command parsing, and work-on-mistakes decisions.
-- Whisper spans `WhisperAudioRecorder.kt`, `WhisperEngine.kt`, `WhisperModelCatalog.kt`, `app/src/main/cpp/whisper_jni.cpp`, and `CMakeLists.txt`. Vosk spans `VoskEngine.kt`, `VoskModelCatalog.kt`, `VoskModelInstaller.kt`, and bundled assets.
 - `VoicePracticeService.kt` owns the microphone foreground-service notification and lifetime. Coordinate start/stop behavior with the activity and recognition/recording lifecycle.
-- JVM tests belong in `app/src/test/java/com/voiceex/app`. There is no instrumentation-test source set. Keep pure parsing, matching, model, and practice-rule tests free of Android dependencies.
+- JVM tests belong in `app/src/test/java/com/voiceex/app`. There is no instrumentation-test source set. Keep pure parsing, matching, and practice-rule tests free of Android dependencies.
 
 ## Dictionary and parsing rules
 
@@ -47,14 +45,14 @@
 ## Recognition and asynchronous work
 
 - Keep prompt language, answer language, recognition locale, TTS voice, answer direction, and accepted translations synchronized.
-- Android recognition, Whisper, and Vosk are mutually exclusive modes. Do not add fallback that silently switches a mode.
-- Recognition callbacks, executors, downloads, installers, and native results are asynchronous. Preserve attempt IDs and active/practice-state checks; never process stale SpeechRecognizer, Whisper, Vosk, or model-install results.
-- Native audio/model work belongs off the UI thread. Stop and cancel recorders/recognizers when the practice or activity lifecycle requires it.
-- Keep model catalog metadata, filenames, download URLs, size checks, and SHA-1 values consistent. Do not commit model binaries or generated `.cxx`, build, or cache directories.
+- Keep offline and online Android recognition behavior explicit; do not silently switch recognition modes.
+- Recognition callbacks and executor work are asynchronous. Preserve attempt IDs and active/practice-state checks; never process stale `SpeechRecognizer` results.
+- Stop and cancel recognizers when the practice or activity lifecycle requires it. Keep microphone service lifetime coordinated with recognition.
+- Do not commit generated build or cache directories.
 
 ## Change discipline
 
 - Make surgical changes and reuse existing helpers/package names/Kotlin style.
 - Read the direct owner file and its focused tests before editing.
 - Add or update JUnit tests for behavior changes; do not add instrumented tests unless the project gains a test source set.
-- For Android/native changes, validate with the smallest relevant lint/build command and state if an emulator or hardware-only microphone check was not available.
+- For Android lifecycle or microphone changes, validate with the smallest relevant lint/build command and state if an emulator or hardware-only microphone check was not available.
