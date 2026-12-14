@@ -37,6 +37,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.requiredSize
 import androidx.compose.foundation.layout.size
@@ -4689,11 +4690,18 @@ private fun WordCefrChart(report: WordCefrReport, entryCount: Int) {
                     Text(level, color = chartColors[index], fontSize = 11.sp, fontWeight = FontWeight.Bold)
                     Box(
                         modifier = Modifier.fillMaxWidth().height(108.dp),
-                        contentAlignment = Alignment.Center,
                     ) {
                         Text(
                             report.lowerBound(index).toString(),
-                            modifier = Modifier.requiredSize(width = 108.dp, height = 21.dp).rotate(270f),
+                            modifier = if (index == 0) {
+                                Modifier.align(Alignment.CenterStart).padding(start = 2.dp)
+                            } else {
+                                Modifier
+                                    .align(Alignment.CenterStart)
+                                    .offset(x = (-54).dp)
+                                    .requiredSize(width = 108.dp, height = 21.dp)
+                                    .rotate(270f)
+                            },
                             color = Muted,
                             fontSize = 13.5.sp,
                             maxLines = 1,
