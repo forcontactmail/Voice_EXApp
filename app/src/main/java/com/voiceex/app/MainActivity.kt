@@ -111,8 +111,9 @@ private val Green = Color(0xFF15765F)
 private val GreenDark = Color(0xFF105B49)
 private val Coral = Color(0xFFC85C47)
 private val Line = Color(0xFFDCE3DC)
-private val DirectionBlue = Color(0xFF1565C0)
-private val DirectionBlueBorder = Color(0xFF0D47A1)
+private val DirectionPink = Color(0xFFFCE4EC)
+private val DirectionPinkBorder = Color(0xFFF8BBD0)
+private val DirectionPinkContent = Color(0xFF880E4F)
 private const val DEFAULT_RECOGNITION_LANGUAGE = "en-US"
 private const val DEFAULT_PRIMARY_RECOGNITION_LANGUAGE = "ru-RU"
 private const val STARTUP_DIAGNOSTICS_TAG = "VoiceExStartupDiag"
@@ -3888,11 +3889,11 @@ private fun HierarchyNodeRow(
                     onClick = { showDirectionConfirmation = true },
                     enabled = interactionsEnabled,
                     contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
-                    border = BorderStroke(1.5.dp, DirectionBlueBorder),
-                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.5.dp, DirectionPinkBorder),
+                    shape = RoundedCornerShape(percent = 50),
                     colors = ButtonDefaults.outlinedButtonColors(
-                        containerColor = DirectionBlue,
-                        contentColor = Color.White,
+                        containerColor = DirectionPink,
+                        contentColor = DirectionPinkContent,
                     ),
                 ) {
                     Text(
@@ -3902,6 +3903,7 @@ private fun HierarchyNodeRow(
                         maxLines = 1,
                     )
                 }
+                Spacer(Modifier.width(8.dp))
                 if (showDirectionConfirmation) {
                     val nextFromLanguage = if (reversed) primaryLanguageCode else studyLanguageCode
                     val nextToLanguage = if (reversed) studyLanguageCode else primaryLanguageCode
