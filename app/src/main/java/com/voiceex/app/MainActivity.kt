@@ -25,6 +25,7 @@ import android.speech.tts.UtteranceProgressListener
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -110,6 +111,8 @@ private val Green = Color(0xFF15765F)
 private val GreenDark = Color(0xFF105B49)
 private val Coral = Color(0xFFC85C47)
 private val Line = Color(0xFFDCE3DC)
+private val DirectionBlue = Color(0xFF1565C0)
+private val DirectionBlueBorder = Color(0xFF0D47A1)
 private const val DEFAULT_RECOGNITION_LANGUAGE = "en-US"
 private const val DEFAULT_PRIMARY_RECOGNITION_LANGUAGE = "ru-RU"
 private const val STARTUP_DIAGNOSTICS_TAG = "VoiceExStartupDiag"
@@ -3858,6 +3861,7 @@ private fun HierarchyNodeRow(
     onToggleDirection: (String) -> Unit,
     interactionsEnabled: Boolean,
 ) {
+    var showDirectionConfirmation by remember(node.assetPath) { mutableStateOf(false) }
     Column {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -3880,12 +3884,51 @@ private fun HierarchyNodeRow(
                 val reversed = directionReversedByAssetPath[node.assetPath] == true
                 val fromLanguage = if (reversed) studyLanguageCode else primaryLanguageCode
                 val toLanguage = if (reversed) primaryLanguageCode else studyLanguageCode
-                TextButton(
-                    onClick = { onToggleDirection(node.assetPath) },
+                OutlinedButton(
+                    onClick = { showDirectionConfirmation = true },
                     enabled = interactionsEnabled,
-                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 0.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp),
+                    border = BorderStroke(1.5.dp, DirectionBlueBorder),
+                    shape = RoundedCornerShape(8.dp),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = DirectionBlue,
+                        contentColor = Color.White,
+                    ),
                 ) {
-                    Text("$fromLanguage → $toLanguage", color = GreenDark, fontSize = 10.sp, maxLines = 1)
+                    Text(
+                        "$fromLanguage → $toLanguage",
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.Bold,
+                        maxLines = 1,
+                    )
+                }
+                if (showDirectionConfirmation) {
+                    val nextFromLanguage = if (reversed) primaryLanguageCode else studyLanguageCode
+                    val nextToLanguage = if (reversed) studyLanguageCode else primaryLanguageCode
+                    val isPassiveVocabulary =
+                        nextFromLanguage in setOf("EN", "DE") && nextToLanguage == "RU"
+                    AlertDialog(
+                        onDismissRequest = { showDirectionConfirmation = false },
+                        title = { Text("Confirm study direction") },
+                        text = {
+                            Text(
+                                "Switch to $nextFromLanguage → $nextToLanguage? " +
+                                    "Statistics will accumulate for your " +
+                                    "${if (isPassiveVocabulary) "passive" else "active"} vocabulary.",
+                            )
+                        },
+                        confirmButton = {
+                            TextButton(onClick = {
+                                showDirectionConfirmation = false
+                                onToggleDirection(node.assetPath)
+                            }) { Text("Confirm") }
+                        },
+                        dismissButton = {
+                            TextButton(onClick = { showDirectionConfirmation = false }) {
+                                Text("Cancel")
+                            }
+                        },
+                    )
                 }
             }
             Text(
