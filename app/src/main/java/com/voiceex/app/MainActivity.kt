@@ -29,6 +29,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -4776,6 +4777,7 @@ private fun WordCefrReportsScreen(
 
 @Composable
 private fun WordCefrChart(report: WordCefrReport, entryCount: Int) {
+    val chartHorizontalPadding = 12.dp
     val chartColors = listOf(
         Color(0xFF66BB6A),
         Color(0xFF9CCC65),
@@ -4793,7 +4795,10 @@ private fun WordCefrChart(report: WordCefrReport, entryCount: Int) {
             fontWeight = FontWeight.SemiBold,
         )
         androidx.compose.foundation.Canvas(
-            modifier = Modifier.fillMaxWidth().height(34.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = chartHorizontalPadding)
+                .height(34.dp),
         ) {
             val barHeight = size.height
             report.thresholds.forEachIndexed { index, upperBound ->
@@ -4821,32 +4826,48 @@ private fun WordCefrChart(report: WordCefrReport, entryCount: Int) {
                 strokeWidth = 3.dp.toPx(),
             )
         }
-        Row(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = chartHorizontalPadding),
+        ) {
             WordCefrReport.levelNames.forEachIndexed { index, level ->
                 val width = report.thresholds[index] - report.lowerBound(index)
-                Column(modifier = Modifier.weight(width.toFloat())) {
-                    Text(level, color = chartColors[index], fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                    Box(
-                        modifier = Modifier.fillMaxWidth().height(108.dp),
-                    ) {
-                        Text(
-                            report.lowerBound(index).toString(),
-                            modifier = if (index == 0) {
-                                Modifier.align(Alignment.CenterStart).padding(start = 2.dp)
-                            } else {
-                                Modifier
-                                    .align(Alignment.CenterStart)
-                                    .offset(x = (-54).dp)
-                                    .requiredSize(width = 108.dp, height = 21.dp)
-                                    .rotate(270f)
-                            },
-                            color = Muted,
-                            fontSize = 13.5.sp,
-                            maxLines = 1,
-                            softWrap = false,
-                        )
-                    }
+                Column(
+                    modifier = Modifier.weight(width.toFloat()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                ) {
+                    Text(
+                        level,
+                        modifier = Modifier.fillMaxWidth(),
+                        color = chartColors[index],
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold,
+                        textAlign = TextAlign.Center,
+                    )
                 }
+            }
+        }
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = chartHorizontalPadding)
+                .height(108.dp),
+        ) {
+            WordCefrReport.levelNames.forEachIndexed { index, _ ->
+                val boundary = report.lowerBound(index)
+                Text(
+                    boundary.toString(),
+                    modifier = Modifier
+                        .align(Alignment.CenterStart)
+                        .offset(x = maxWidth * (boundary.toFloat() / maximum) - 54.dp)
+                        .requiredSize(width = 108.dp, height = 21.dp)
+                        .rotate(270f),
+                    color = Muted,
+                    fontSize = 12.sp,
+                    maxLines = 1,
+                    softWrap = false,
+                )
             }
         }
         if (entryCount > maximum) {
