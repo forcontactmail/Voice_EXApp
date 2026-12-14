@@ -370,6 +370,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                             onLoadDictionaryQuestionIds = ::loadDictionaryQuestionIds,
                             onLoadDictionaryQuestion = { questionId -> practiceDatabase.loadQuestion(questionId) },
                             onSaveDictionaryQuestion = ::saveDictionaryQuestion,
+                            onDeleteDictionaryQuestion = ::deleteDictionaryQuestion,
                             onToggleDictionaryDirection = ::toggleDictionaryDirection,
                             onShowHistoryDetails = ::showHistoryDetails,
                             onLoadTestFilterSessions = practiceDatabase::loadTestFilterSessions,
@@ -2495,8 +2496,45 @@ class MainActivity : androidx.activity.ComponentActivity() {
         }.isSuccess
     }
 
-    private fun loadDictionaryQuestionIds(hierarchyId: Long): List<Long> =
-        practiceDatabase.loadEditableQuestionIdsForHierarchy(hierarchyId)
+    private fun deleteDictionaryQuestion(
+        assetPath: String,
+        hierarchyId: Long,
+        questionId: Long,
+    ): Boolean =
+        runCatching {
+            check(practiceDatabase.deleteQuestionFromHierarchy(questionId, hierarchyId)) {
+                "Question $questionId no longer exists in this dictionary."
+            }
+        }.onSuccess {
+            updateState {
+                copy(
+                    dictionaryStatus = "Deleted question from $assetPath.",
+                    selectedQuestionCount = if (assetPath in selectedAssetPaths(assetHierarchy)) {
+                        (selectedQuestionCount - 1).coerceAtLeast(0)
+                    } else {
+                        selectedQuestionCount
+                    },
+                )
+            }
+        }.onFailure { error ->
+            updateState { copy(dictionaryStatus = "Could not delete question from $assetPath: ${error.message}") }
+        }.isSuccess
+
+    private fun loadDictionaryQuestionIds(
+        hierarchyId: Long,
+        testFilter: TestFilter?,
+    ): List<Long> {
+        val hierarchy = allAssetFiles(uiState.assetHierarchy).firstOrNull { it.id == hierarchyId }
+        val passive = hierarchy?.let { file ->
+            uiState.directionReversedByAssetPath[file.assetPath] == true &&
+                dictionaryLanguageCode(file.assetPath) in setOf("EN", "DE")
+        } == true
+        return practiceDatabase.loadQuestionIdsForHierarchies(
+            hierarchyIds = listOf(hierarchyId),
+            passiveHierarchyIds = if (passive) listOf(hierarchyId) else emptyList(),
+            testFilter = testFilter,
+        )
+    }
 
     private fun loadWordReportCount(
         hierarchyId: Long,
@@ -2640,9 +2678,10 @@ private fun VoicePracticeScreen(
     onOpenHistory: () -> Unit,
     onLoadWordReportCount: (Long, Boolean, Boolean, Int) -> Int,
     onSelectReportDictionary: (WordCefrReport, String) -> Unit,
-    onLoadDictionaryQuestionIds: (Long) -> List<Long>,
+    onLoadDictionaryQuestionIds: (Long, TestFilter?) -> List<Long>,
     onLoadDictionaryQuestion: (Long) -> Phrase?,
     onSaveDictionaryQuestion: (String, Long, Long?, Phrase) -> Boolean,
+    onDeleteDictionaryQuestion: (String, Long, Long) -> Boolean,
     onToggleDictionaryDirection: (String) -> Unit,
     onShowHistoryDetails: (Long, Boolean) -> Unit,
     onLoadTestFilterSessions: (List<Long>) -> List<TestFilterSession>,
@@ -3061,6 +3100,8 @@ private fun VoicePracticeScreen(
                 onLoadQuestionIds = onLoadDictionaryQuestionIds,
                 onLoadQuestion = onLoadDictionaryQuestion,
                 onSaveQuestion = onSaveDictionaryQuestion,
+                onDeleteQuestion = onDeleteDictionaryQuestion,
+                testFilter = selectedTestFilter,
                 onToggleDirection = onToggleDictionaryDirection,
                 state = state,
                 onChooseStudyVoice = onChooseStudyVoice,
@@ -3902,9 +3943,11 @@ private fun AssetDictionaryScreen(
     assetHierarchy: List<HierarchyNode>,
     status: String,
     onHierarchyChanged: (List<HierarchyNode>) -> Unit,
-    onLoadQuestionIds: (Long) -> List<Long>,
+    onLoadQuestionIds: (Long, TestFilter?) -> List<Long>,
     onLoadQuestion: (Long) -> Phrase?,
     onSaveQuestion: (String, Long, Long?, Phrase) -> Boolean,
+    onDeleteQuestion: (String, Long, Long) -> Boolean,
+    testFilter: TestFilter?,
     onToggleDirection: (String) -> Unit,
     state: PracticeUiState,
     onChooseStudyVoice: (String, String) -> Unit,
@@ -3975,8 +4018,9 @@ private fun AssetDictionaryScreen(
         var questionIds by remember(file.assetPath) { mutableStateOf<List<Long>?>(null) }
         var fileLoadError by remember(file.assetPath) { mutableStateOf<String?>(null) }
         var refreshKey by remember(file.assetPath) { mutableStateOf(0) }
+        var questionBeingDeleted by remember(file.assetPath) { mutableStateOf<Phrase?>(null) }
         val scope = rememberCoroutineScope()
-        LaunchedEffect(file.id, refreshKey) {
+        LaunchedEffect(file.id, refreshKey, testFilter) {
             val hierarchyId = file.id
             if (hierarchyId == null) {
                 fileLoadError = "Could not load ${file.assetPath}: hierarchy ID is missing."
@@ -3984,7 +4028,7 @@ private fun AssetDictionaryScreen(
             } else {
                 try {
                     questionIds = withContext(Dispatchers.IO) {
-                        onLoadQuestionIds(hierarchyId)
+                        onLoadQuestionIds(hierarchyId, testFilter)
                     }
                     fileLoadError = null
                 } catch (error: Exception) {
@@ -4021,7 +4065,7 @@ private fun AssetDictionaryScreen(
                         TextButton(onClick = { openedFile = null }) { Text("Close") }
                     }
                     Text(
-                        "Edit questions from this asset file.",
+                        "Questions use the current practice order and selected test filter.",
                         color = Muted,
                         fontSize = 12.sp,
                     )
@@ -4072,9 +4116,39 @@ private fun AssetDictionaryScreen(
                                         questionBeingEdited = question
                                         questionEditorOpen = true
                                     },
+                                    onDelete = { question -> questionBeingDeleted = question },
                                 )
                             }
                         }
+                    }
+                    questionBeingDeleted?.let { question ->
+                        AlertDialog(
+                            onDismissRequest = { questionBeingDeleted = null },
+                            title = { Text("Delete dictionary entry?") },
+                            text = {
+                                Text(
+                                    "“${question.prompt}” will be removed from this dictionary and future practice. " +
+                                        "Existing session history will be kept.",
+                                )
+                            },
+                            confirmButton = {
+                                TextButton(onClick = {
+                                    val hierarchyId = file.id
+                                    val questionId = question.questionId
+                                    if (hierarchyId != null && questionId != null &&
+                                        onDeleteQuestion(file.assetPath, hierarchyId, questionId)
+                                    ) {
+                                        questionBeingDeleted = null
+                                        refreshKey += 1
+                                    } else {
+                                        fileLoadError = "Could not delete this dictionary entry."
+                                    }
+                                }) { Text("Delete") }
+                            },
+                            dismissButton = {
+                                TextButton(onClick = { questionBeingDeleted = null }) { Text("Cancel") }
+                            },
+                        )
                     }
                 }
             }
@@ -4112,6 +4186,7 @@ private fun AssetDictionaryQuestionRow(
     refreshKey: Int,
     onLoadQuestion: (Long) -> Phrase?,
     onEdit: (Phrase) -> Unit,
+    onDelete: (Phrase) -> Unit,
 ) {
     var question by remember(questionId, refreshKey) { mutableStateOf<Phrase?>(null) }
     var loadError by remember(questionId, refreshKey) { mutableStateOf<String?>(null) }
@@ -4155,7 +4230,10 @@ private fun AssetDictionaryQuestionRow(
                         color = GreenDark,
                         fontSize = 12.sp,
                     )
-                    TextButton(onClick = { onEdit(loadedQuestion) }) { Text("Edit") }
+                    Row {
+                        TextButton(onClick = { onEdit(loadedQuestion) }) { Text("Edit") }
+                        TextButton(onClick = { onDelete(loadedQuestion) }) { Text("Delete") }
+                    }
                 }
             }
         }

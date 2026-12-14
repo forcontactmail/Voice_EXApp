@@ -535,13 +535,21 @@ class PracticeDatabase(context: Context) : SQLiteOpenHelper(
         readableDatabase.query(
             "QUESTIONS",
             arrayOf("ID"),
-            "ACTIVE = 1 AND HIERARHY_ID = ?",
+            "HIERARHY_ID = ?",
             arrayOf(hierarchyId.toString()),
             null,
             null,
             null,
             "1",
         ).use { it.moveToFirst() }
+
+    fun deleteQuestionFromHierarchy(questionId: Long, hierarchyId: Long): Boolean =
+        writableDatabase.update(
+            "QUESTIONS",
+            ContentValues().apply { put("ACTIVE", 0) },
+            "ID = ? AND HIERARHY_ID = ? AND ACTIVE = 1",
+            arrayOf(questionId.toString(), hierarchyId.toString()),
+        ) == 1
 
     fun replaceQuestionsForHierarchy(
         hierarchyId: Long,
