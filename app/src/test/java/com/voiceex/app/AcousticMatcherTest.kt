@@ -43,14 +43,33 @@ class AcousticMatcherTest {
     }
 
     @Test
-    fun alignedSpectraHandleDifferentUtteranceDurations() {
-        val first = PcmAudio(16_000, voicedSignal(intArrayOf(320), durationSeconds = 1))
-        val second = PcmAudio(16_000, voicedSignal(intArrayOf(320), durationSeconds = 2))
+    fun areaMatchingExpandsShorterSpokenWaveform() {
+        val reference = AcousticMatcher.waveform(
+            PcmAudio(16_000, voicedSignal(intArrayOf(320), durationSeconds = 2)),
+        )
+        val spoken = AcousticMatcher.waveform(
+            PcmAudio(16_000, voicedSignal(intArrayOf(320), durationSeconds = 1)),
+        )
 
-        val (firstSpectrum, secondSpectrum) = AcousticMatcher.alignedSpectra(first, second)
+        val scale = AcousticMatcher.areaMatchedDurationScale(reference, spoken)
 
-        assertEquals(firstSpectrum.size, secondSpectrum.size)
-        assertEquals(firstSpectrum.indices.maxBy { firstSpectrum[it] }, secondSpectrum.indices.maxBy { secondSpectrum[it] })
+        assertTrue("Expected stretching scale, got $scale", scale > 1.5)
+        assertEquals(reference.area, spoken.area * scale, 0.000001)
+    }
+
+    @Test
+    fun areaMatchingCompressesLongerSpokenWaveform() {
+        val reference = AcousticMatcher.waveform(
+            PcmAudio(16_000, voicedSignal(intArrayOf(320), durationSeconds = 1)),
+        )
+        val spoken = AcousticMatcher.waveform(
+            PcmAudio(16_000, voicedSignal(intArrayOf(320), durationSeconds = 2)),
+        )
+
+        val scale = AcousticMatcher.areaMatchedDurationScale(reference, spoken)
+
+        assertTrue("Expected compression scale, got $scale", scale < 0.75)
+        assertEquals(reference.area, spoken.area * scale, 0.000001)
     }
 
     @Test

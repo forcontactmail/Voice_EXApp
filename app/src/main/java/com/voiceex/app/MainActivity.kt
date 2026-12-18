@@ -3186,7 +3186,7 @@ private fun VoicePracticeScreen(
     val focusManager = LocalFocusManager.current
     var acousticReferenceWord by remember { mutableStateOf("") }
     var acousticComparisonWord by remember { mutableStateOf("") }
-    var acousticGraphsOpen by remember { mutableStateOf(false) }
+    var acousticGraphSelection by remember { mutableStateOf<Int?>(null) }
     val selectedDictionaryPaths = selectedAssetPaths(state.assetHierarchy).sorted()
     val filterStorageKey = remember(selectedDictionaryPaths) {
         "voicePractice.savedTestFilters.${selectedDictionaryPaths.joinToString("|")}"
@@ -3510,7 +3510,7 @@ private fun VoicePracticeScreen(
                             value = acousticReferenceWord,
                             onValueChange = {
                                 acousticReferenceWord = it
-                                acousticGraphsOpen = false
+                                acousticGraphSelection = null
                                 onAcousticComparisonInputsChanged()
                             },
                             modifier = Modifier.weight(1f),
@@ -3529,7 +3529,7 @@ private fun VoicePracticeScreen(
                             checked = state.acousticComparisonUsesMicrophone,
                             onCheckedChange = { enabled ->
                                 if (enabled) acousticComparisonWord = ""
-                                acousticGraphsOpen = false
+                                acousticGraphSelection = null
                                 onAcousticComparisonInputsChanged()
                                 onAcousticMicrophoneInputChange(enabled)
                             },
@@ -3545,7 +3545,7 @@ private fun VoicePracticeScreen(
                             value = acousticComparisonWord,
                             onValueChange = {
                                 acousticComparisonWord = it
-                                acousticGraphsOpen = false
+                                acousticGraphSelection = null
                                 onAcousticComparisonInputsChanged()
                             },
                             enabled = !state.acousticComparisonUsesMicrophone,
@@ -3582,27 +3582,36 @@ private fun VoicePracticeScreen(
                         fontSize = 11.sp,
                         lineHeight = 16.sp,
                     )
+                    Button(
+                        onClick = {
+                            onCompareAcousticWords(acousticReferenceWord, acousticComparisonWord)
+                        },
+                        enabled = !state.isActive && !state.acousticTestEnabled &&
+                            acousticReferenceWord.isNotBlank() &&
+                            (state.acousticComparisonUsesMicrophone || acousticComparisonWord.isNotBlank()),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("Сравнить звук")
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Button(
-                            onClick = {
-                                onCompareAcousticWords(acousticReferenceWord, acousticComparisonWord)
-                            },
-                            enabled = !state.isActive && !state.acousticTestEnabled &&
-                                acousticReferenceWord.isNotBlank() &&
-                                (state.acousticComparisonUsesMicrophone || acousticComparisonWord.isNotBlank()),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("Сравнить звук")
-                        }
                         OutlinedButton(
-                            onClick = { acousticGraphsOpen = true },
+                            onClick = { acousticGraphSelection = 1 },
                             enabled = state.acousticGraphReferenceAudio != null &&
                                 state.acousticGraphComparisonAudio != null,
+                            modifier = Modifier.weight(1f),
                         ) {
-                            Text("Графики")
+                            Text("График 1")
+                        }
+                        OutlinedButton(
+                            onClick = { acousticGraphSelection = 2 },
+                            enabled = state.acousticGraphReferenceAudio != null &&
+                                state.acousticGraphComparisonAudio != null,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("График 2")
                         }
                     }
                     if (state.acousticTestStatus.isNotBlank()) {
@@ -3621,14 +3630,15 @@ private fun VoicePracticeScreen(
                             lineHeight = 22.sp,
                         )
                     }
-                    if (acousticGraphsOpen) {
+                    if (acousticGraphSelection != null) {
                         val referenceAudio = state.acousticGraphReferenceAudio
                         val comparisonAudio = state.acousticGraphComparisonAudio
                         if (referenceAudio != null && comparisonAudio != null) {
-                            AcousticSpectrumDialog(
+                            AcousticWaveformDialog(
                                 referenceAudio = referenceAudio,
                                 comparisonAudio = comparisonAudio,
-                                onDismiss = { acousticGraphsOpen = false },
+                                graphNumber = requireNotNull(acousticGraphSelection),
+                                onDismiss = { acousticGraphSelection = null },
                             )
                         }
                     }
@@ -4014,22 +4024,31 @@ private fun VoicePracticeScreen(
 }
 
 @Composable
-private fun AcousticSpectrumDialog(
+private fun AcousticWaveformDialog(
     referenceAudio: PcmAudio,
     comparisonAudio: PcmAudio,
+    graphNumber: Int,
     onDismiss: () -> Unit,
 ) {
-    val alignedSpectra = remember(referenceAudio, comparisonAudio) {
-        AcousticMatcher.alignedSpectra(referenceAudio, comparisonAudio)
+    val referenceWaveform = remember(referenceAudio) { AcousticMatcher.waveform(referenceAudio) }
+    val comparisonWaveform = remember(comparisonAudio) { AcousticMatcher.waveform(comparisonAudio) }
+    val comparisonTimeScale = remember(referenceWaveform, comparisonWaveform) {
+        AcousticMatcher.areaMatchedDurationScale(referenceWaveform, comparisonWaveform)
     }
-    val referenceSpectrum = alignedSpectra.first
-    val comparisonSpectrum = alignedSpectra.second
-    val maxMagnitude = maxOf(
-        referenceSpectrum.maxOrNull() ?: 0.0,
-        comparisonSpectrum.maxOrNull() ?: 0.0,
-    ).coerceAtLeast(1e-12)
-    val referenceColor = Color(0xFF1976D2)
-    val comparisonColor = Color(0xFFD84343)
+    val selectedWaveform = if (graphNumber == 1) referenceWaveform else comparisonWaveform
+    val displayedDuration = if (graphNumber == 1) {
+        referenceWaveform.durationSeconds
+    } else {
+        comparisonWaveform.durationSeconds * comparisonTimeScale
+    }
+    val horizontalRange = maxOf(referenceWaveform.durationSeconds, displayedDuration).coerceAtLeast(1e-6)
+    val maxAmplitude = maxOf(
+        referenceWaveform.amplitudes.maxOrNull() ?: 0.0,
+        comparisonWaveform.amplitudes.maxOrNull() ?: 0.0,
+    ).coerceAtLeast(1e-9)
+    val graphColor = if (graphNumber == 1) Color(0xFF1976D2) else Color(0xFFD84343)
+    val selectedArea = selectedWaveform.area
+    val adjustedComparisonArea = comparisonWaveform.area * comparisonTimeScale
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -4042,22 +4061,17 @@ private fun AcousticSpectrumDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    "Спектры после выравнивания длительности",
+                    if (graphNumber == 1) "График 1 — эталон" else "График 2 — проверяемая запись",
                     color = Ink,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.SemiBold,
                 )
-                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(12.dp).background(referenceColor, RoundedCornerShape(6.dp)))
-                        Text(" Эталон", color = Ink, fontSize = 12.sp)
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(Modifier.size(12.dp).background(comparisonColor, RoundedCornerShape(6.dp)))
-                        Text(" Проверяемое слово", color = Ink, fontSize = 12.sp)
-                    }
-                }
-                Text("Амплитуда (общая шкала)", color = Muted, fontSize = 11.sp)
+                Text(
+                    "Огибающая амплитуды по времени; общий масштаб амплитуды для обоих графиков.",
+                    color = Muted,
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
+                )
                 Canvas(modifier = Modifier.fillMaxWidth().height(220.dp)) {
                     val left = 36.dp.toPx()
                     val right = size.width - 8.dp.toPx()
@@ -4070,25 +4084,52 @@ private fun AcousticSpectrumDialog(
                     drawLine(Ink, Offset(left, top), Offset(left, bottom), strokeWidth = 1.5.dp.toPx())
                     drawLine(Ink, Offset(left, bottom), Offset(right, bottom), strokeWidth = 1.5.dp.toPx())
 
-                    fun drawSpectrum(values: DoubleArray, color: Color) {
+                    fun drawWaveform(values: DoubleArray, durationSeconds: Double) {
                         val path = Path()
                         values.forEachIndexed { index, value ->
-                            val x = left + (right - left) * index / (values.lastIndex.coerceAtLeast(1))
-                            val relativeMagnitude = (value / maxMagnitude).toFloat().coerceIn(0f, 1f)
+                            val timeSeconds = durationSeconds * index / values.lastIndex.coerceAtLeast(1)
+                            val x = left + (right - left) * (timeSeconds / horizontalRange).toFloat()
+                            val relativeMagnitude = (value / maxAmplitude).toFloat().coerceIn(0f, 1f)
                             val y = bottom - (bottom - top) * relativeMagnitude
                             if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
                         }
                         drawPath(
                             path = path,
-                            color = color,
+                            color = graphColor,
                             style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
                         )
                     }
 
-                    drawSpectrum(referenceSpectrum, referenceColor)
-                    drawSpectrum(comparisonSpectrum, comparisonColor)
+                    drawWaveform(selectedWaveform.amplitudes, displayedDuration)
                 }
-                Text("Частота: 0–8 кГц", color = Muted, fontSize = 11.sp)
+                Text(
+                    "Время: 0–${"%.2f".format(Locale.US, horizontalRange)} с    Амплитуда: RMS",
+                    color = Muted,
+                    fontSize = 11.sp,
+                )
+                if (graphNumber == 1) {
+                    Text(
+                        "Длительность: ${"%.3f".format(Locale.US, referenceWaveform.durationSeconds)} с · " +
+                            "площадь: ${"%.4f".format(Locale.US, selectedArea)}",
+                        color = Ink,
+                        fontSize = 12.sp,
+                    )
+                } else {
+                    val action = if (comparisonTimeScale >= 1.0) "растянута" else "сжата"
+                    Text(
+                        "Длительность до: ${"%.3f".format(Locale.US, comparisonWaveform.durationSeconds)} с · " +
+                            "$action ×${"%.3f".format(Locale.US, comparisonTimeScale)} · " +
+                            "после: ${"%.3f".format(Locale.US, displayedDuration)} с",
+                        color = Ink,
+                        fontSize = 12.sp,
+                    )
+                    Text(
+                        "Площадь 1: ${"%.4f".format(Locale.US, referenceWaveform.area)} · " +
+                            "площадь 2 после подгонки: ${"%.4f".format(Locale.US, adjustedComparisonArea)}",
+                        color = Muted,
+                        fontSize = 11.sp,
+                    )
+                }
                 TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) {
                     Text("Закрыть")
                 }
