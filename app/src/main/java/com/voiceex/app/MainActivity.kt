@@ -4190,7 +4190,7 @@ private fun AcousticWaveformDialog(
                 )
                 Text(
                     "Начало каждой огибающей — начало произнесения. Длительность записи не меняется; " +
-                        "амплитуда совмещена по средней RMS эталона (×${"%.3f".format(Locale.US, alignedComparison.amplitudeScale)}).",
+                        "максимум амплитуды совмещён с эталоном (×${"%.3f".format(Locale.US, alignedComparison.amplitudeScale)}).",
                     color = Ink,
                     fontSize = 12.sp,
                 )

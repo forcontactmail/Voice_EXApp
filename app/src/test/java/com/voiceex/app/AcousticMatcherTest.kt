@@ -77,24 +77,29 @@ class AcousticMatcherTest {
     }
 
     @Test
-    fun amplitudeAlignmentMatchesMeanRmsWithoutChangingDuration() {
-        val reference = AcousticMatcher.waveform(
-            PcmAudio(16_000, voicedSignal(intArrayOf(320, 620, 410))),
+    fun amplitudeAlignmentMatchesPeakWithoutChangingDuration() {
+        val reference = AcousticWaveform(
+            amplitudes = doubleArrayOf(0.1, 0.8),
+            durationSeconds = 0.02,
+            area = 0.009,
+            frameDurationSeconds = 0.01,
         )
-        val quietSamples = voicedSignal(intArrayOf(320, 620, 410)).map {
-            (it * 0.25).toInt().toShort()
-        }.toShortArray()
-        val comparison = AcousticMatcher.waveform(PcmAudio(16_000, quietSamples))
+        val comparison = AcousticWaveform(
+            amplitudes = doubleArrayOf(0.2, 0.4),
+            durationSeconds = 0.02,
+            area = 0.006,
+            frameDurationSeconds = 0.01,
+        )
 
         val aligned = AcousticMatcher.alignWaveformAmplitude(reference, comparison)
 
         assertEquals(comparison.durationSeconds, aligned.durationSeconds, 0.000001)
         assertEquals(
-            reference.area / reference.durationSeconds,
-            aligned.area / aligned.durationSeconds,
-            0.0001,
+            reference.amplitudes.maxOrNull() ?: 0.0,
+            aligned.amplitudes.maxOrNull() ?: 0.0,
+            0.000001,
         )
-        assertEquals(4.0, aligned.amplitudeScale, 0.1)
+        assertEquals(2.0, aligned.amplitudeScale, 0.000001)
     }
 
     @Test

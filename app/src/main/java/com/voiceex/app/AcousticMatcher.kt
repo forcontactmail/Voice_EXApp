@@ -85,9 +85,14 @@ internal object AcousticMatcher {
         ) {
             "Cannot align waveforms with zero area or duration."
         }
-        val referenceMeanRms = reference.area / reference.durationSeconds
-        val comparisonMeanRms = comparison.area / comparison.durationSeconds
-        val amplitudeScale = referenceMeanRms / comparisonMeanRms
+        val referencePeak = reference.amplitudes.maxOrNull() ?: 0.0
+        val comparisonPeak = comparison.amplitudes.maxOrNull() ?: 0.0
+        require(referencePeak.isFinite() && comparisonPeak.isFinite() &&
+            referencePeak > 0.0 && comparisonPeak > 0.0
+        ) {
+            "Cannot align waveforms with zero or invalid peak amplitude."
+        }
+        val amplitudeScale = referencePeak / comparisonPeak
         return AmplitudeAlignedWaveform(
             amplitudes = DoubleArray(comparison.amplitudes.size) {
                 comparison.amplitudes[it] * amplitudeScale
