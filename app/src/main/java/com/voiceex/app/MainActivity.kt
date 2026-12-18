@@ -770,13 +770,11 @@ class MainActivity : androidx.activity.ComponentActivity() {
             result.onSuccess { comparison ->
                 val distance = comparison.distances.single()
                 val matched = AcousticMatcher.isMatch(distance, uiState.acousticTolerance)
-                val maximumDistance = AcousticMatcher.maximumDistance(uiState.acousticTolerance)
                 updateState {
                     copy(
                         acousticTestEnabled = false,
                         acousticTestStatus = "${if (matched) "Recognized acoustically." else "Not recognized acoustically."} " +
-                            "Distance ${"%.2f".format(Locale.US, distance)}; limit at tolerance " +
-                            "${uiState.acousticTolerance} is ${"%.2f".format(Locale.US, maximumDistance)}.",
+                            "Distance ${"%.2f".format(Locale.US, distance)}; slider tolerance is $acousticTolerance.",
                     )
                 }
             }.onFailure { error ->
@@ -2468,9 +2466,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 }
             }
             val soundDistance = acousticDistance ?: 0.0
-            val soundLimit = AcousticMatcher.maximumDistance(uiState.acousticTolerance)
             val recognized = if (acousticMatch != null) {
-                "Distance ${"%.2f".format(Locale.US, soundDistance)}; limit ${"%.2f".format(Locale.US, soundLimit)}"
+                "Distance ${"%.2f".format(Locale.US, soundDistance)}; tolerance ${uiState.acousticTolerance}"
             } else {
                 formatRecognizedAnswer(recognizedError.toString())
             }
@@ -2478,8 +2475,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 copy(
                     reveal = AnswerReveal(recognized, phrase.acceptedTranslations.joinToString(" / ")),
                     feedback = if (acousticMatch != null) {
-                        "Incorrect: sound distance ${"%.2f".format(Locale.US, soundDistance)} exceeds limit " +
-                            "${"%.2f".format(Locale.US, soundLimit)} at tolerance $acousticTolerance."
+                        "Incorrect: sound distance ${"%.2f".format(Locale.US, soundDistance)} exceeds tolerance $acousticTolerance."
                     } else {
                         "Incorrect. Listen to the recognized answer and the correct translation, then try again."
                     },
@@ -3308,9 +3304,8 @@ private fun VoicePracticeScreen(
                         steps = 9,
                     )
                     Text(
-                        "Lower distance means closer sound. Pass limit at ${state.acousticTolerance}: " +
-                            String.format(Locale.US, "%.2f", AcousticMatcher.maximumDistance(state.acousticTolerance)) +
-                            " (result must be at or below this value; 0 is strictest, 10 most permissive).",
+                        "The slider value is the maximum tolerated distance: 0 requires an exact match; " +
+                            "1–10 allow increasing differences. Lower measured distances are closer.",
                         color = Muted,
                         fontSize = 11.sp,
                         lineHeight = 16.sp,

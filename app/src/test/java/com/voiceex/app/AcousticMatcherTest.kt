@@ -24,10 +24,11 @@ class AcousticMatcherTest {
     }
 
     @Test
-    fun toleranceSetsTheMaximumAcceptedDistance() {
-        assertEquals(1.1, AcousticMatcher.maximumDistance(5), 0.000001)
-        assertTrue(AcousticMatcher.isMatch(1.03, 5))
-        assertFalse(AcousticMatcher.isMatch(1.11, 5))
+    fun sliderValueIsTheMaximumAcceptedDistance() {
+        assertEquals(5.0, AcousticMatcher.maximumDistance(5), 0.000001)
+        assertTrue(AcousticMatcher.isMatch(0.93, 1))
+        assertFalse(AcousticMatcher.isMatch(1.03, 1))
+        assertTrue(AcousticMatcher.isMatch(1.03, 2))
         assertFalse(AcousticMatcher.isMatch(0.01, 0))
     }
 

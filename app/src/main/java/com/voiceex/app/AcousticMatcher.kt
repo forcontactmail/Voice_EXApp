@@ -51,7 +51,7 @@ internal object AcousticMatcher {
 
     fun maximumDistance(tolerance: Int): Double {
         require(tolerance in 0..10)
-        return tolerance * 0.22
+        return tolerance.toDouble()
     }
 
     fun isMatch(distance: Double, tolerance: Int): Boolean =
