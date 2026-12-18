@@ -298,22 +298,22 @@ val voiceCommandDescriptions = listOf(
     VoiceCommandDescription(
         "repeat",
         "Repeat the current question",
-        mapOf("EN" to listOf("Repeat question", "Repeat"), "DE" to listOf("Frage wiederholen", "Wiederholen")),
+        mapOf("EN" to listOf("Repeat"), "DE" to listOf("Frage wiederholen", "Wiederholen")),
     ),
     VoiceCommandDescription(
         "skip",
         "Skip the current question",
-        mapOf("EN" to listOf("Skip question", "Skip"), "DE" to listOf("Frage überspringen", "Überspringen")),
+        mapOf("EN" to listOf("Skip"), "DE" to listOf("Frage überspringen", "Überspringen")),
     ),
     VoiceCommandDescription(
         "previous",
         "Go back one question",
-        mapOf("EN" to listOf("Previous question", "Go back one question"), "DE" to listOf("Vorherige Frage", "Eine Frage zurück")),
+        mapOf("EN" to listOf("Previous questions", "Go back one"), "DE" to listOf("Vorherige Fragen", "Eine zurück")),
     ),
     VoiceCommandDescription(
         "first",
         "Return to the first question",
-        mapOf("EN" to listOf("First question", "Start from the beginning"), "DE" to listOf("Erste Frage", "Von Anfang an")),
+        mapOf("EN" to listOf("First", "Start from the beginning"), "DE" to listOf("Von Anfang an")),
     ),
     VoiceCommandDescription(
         "rating",
@@ -325,7 +325,23 @@ val voiceCommandDescriptions = listOf(
         "Clear your first-try rating",
         mapOf("EN" to listOf("Clear rating"), "DE" to listOf("Bewertung löschen")),
     ),
+    VoiceCommandDescription(
+        "restart",
+        "Restart practice with the current filter",
+        mapOf("EN" to listOf("Restart"), "DE" to listOf("Neu starten")),
+    ),
+    VoiceCommandDescription(
+        "errors",
+        "Hear the current question's error count",
+        mapOf("EN" to listOf("Errors"), "DE" to listOf("Fehler")),
+    ),
 )
+
+private fun commandBody(value: String): String? {
+    val normalized = normalizeSpeech(value)
+    if (!normalized.startsWith("questions ")) return null
+    return normalized.removePrefix("questions ").takeIf(String::isNotBlank)
+}
 
 private fun commandSynonyms(commandId: String, languageCode: String): Set<String> =
     voiceCommandDescriptions.first { it.id == commandId }
@@ -334,30 +350,41 @@ private fun commandSynonyms(commandId: String, languageCode: String): Set<String
         .map(::normalizeSpeech)
         .toSet()
 
+private fun matchesCommand(value: String, commandId: String, languageCode: String): Boolean =
+    commandBody(value)?.let { it in commandSynonyms(commandId, languageCode) } == true
+
 fun isRepeatCommand(value: String, languageCode: String = "EN"): Boolean =
-    normalizeSpeech(value) in (commandSynonyms("repeat", languageCode) + if (languageCode == "EN") setOf(
-        "повтори вопрос",
-        "повтори",
-        "повторить вопрос",
-        "повторить",
-    ) else emptySet())
+    commandBody(value)?.let { body ->
+        body in (commandSynonyms("repeat", languageCode) + if (languageCode == "EN") setOf(
+            "повтори вопрос",
+            "повтори",
+            "повторить вопрос",
+            "повторить",
+        ) else emptySet())
+    } == true
 
 fun isStartPhrasesCommand(value: String, languageCode: String = "EN"): Boolean =
-    normalizeSpeech(value) in commandSynonyms("start_phrases", languageCode)
+    matchesCommand(value, "start_phrases", languageCode)
 
 fun isStartWordsCommand(value: String, languageCode: String = "EN"): Boolean =
-    normalizeSpeech(value) in commandSynonyms("start_words", languageCode)
+    matchesCommand(value, "start_words", languageCode)
 
 fun isSkipCommand(value: String, languageCode: String = "EN"): Boolean =
-    normalizeSpeech(value) in commandSynonyms("skip", languageCode)
+    matchesCommand(value, "skip", languageCode)
+
+fun isRestartQuestionsCommand(value: String, languageCode: String = "EN"): Boolean =
+    matchesCommand(value, "restart", languageCode)
+
+fun isQuestionsErrorsCommand(value: String, languageCode: String = "EN"): Boolean =
+    matchesCommand(value, "errors", languageCode)
 
 private val ratingCommandWords = setOf("rating", "my", "the", "what", "what's", "is", "show", "me", "tell", "please")
 
 fun isRatingCommand(value: String, languageCode: String = "EN"): Boolean {
-    val normalized = normalizeSpeech(value)
-    if (normalized in commandSynonyms("rating", languageCode)) return true
-    if (languageCode == "DE") return normalized in setOf("zeige bewertung", "zeig mir meine bewertung")
-    return normalized.split(" ").let { words ->
+    val body = commandBody(value) ?: return false
+    if (body in commandSynonyms("rating", languageCode)) return true
+    if (languageCode == "DE") return body in setOf("zeige bewertung", "zeig mir meine bewertung")
+    return body.split(" ").let { words ->
         "rating" in words &&
             words.size <= 5 &&
             words.all { it in ratingCommandWords }
@@ -365,7 +392,7 @@ fun isRatingCommand(value: String, languageCode: String = "EN"): Boolean {
 }
 
 fun isClearRatingCommand(value: String, languageCode: String = "EN"): Boolean =
-    normalizeSpeech(value) in commandSynonyms("clear_rating", languageCode)
+    matchesCommand(value, "clear_rating", languageCode)
 
 fun isOnDeviceLanguageAvailable(language: String, installedLanguages: Set<String>): Boolean {
     val selectedLocale = Locale.forLanguageTag(language)
@@ -400,10 +427,10 @@ private val spokenPhraseCounts = mapOf(
 )
 
 private val englishPreviousPhrasesPattern =
-    Regex("^(?:(?:go )?skip|go back|back|previous|go to previous|return to previous) (.+) questions?$")
+    Regex("^(?:(?:go )?skip|go back|back|previous|go to previous|return to previous) (.+?)(?: questions)?$")
 
 fun parsePhraseNavigationCommand(value: String, languageCode: String = "EN"): PhraseNavigationCommand? {
-    val normalized = normalizeSpeech(value)
+    val normalized = commandBody(value) ?: return null
     if (languageCode == "DE") {
         if (normalized in commandSynonyms("first", languageCode) + setOf("zur ersten frage", "zum anfang")) {
             return PhraseNavigationCommand.FirstPhrase
@@ -411,14 +438,14 @@ fun parsePhraseNavigationCommand(value: String, languageCode: String = "EN"): Ph
         if (normalized in commandSynonyms("previous", languageCode) + setOf("zurück", "eine zurück")) {
             return PhraseNavigationCommand.PreviousPhrases(1)
         }
-        if (normalized in setOf("nächste frage", "weiter")) {
+        if (normalized in setOf("nächste fragen", "weiter")) {
             return PhraseNavigationCommand.NextPhrases(1)
         }
         val germanCountWords = mapOf(
             "eins" to 1, "ein" to 1, "eine" to 1, "zwei" to 2, "drei" to 3, "vier" to 4,
             "fünf" to 5, "sechs" to 6, "sieben" to 7, "acht" to 8, "neun" to 9, "zehn" to 10,
         )
-        val match = Regex("^(?:gehe|geh|springe|überspringe) (?:zurück |vor )?(.+) fragen?$")
+        val match = Regex("^(?:gehe|geh|springe|überspringe) (?:zurück |vor )?(.+) fragen$")
             .matchEntire(normalized) ?: return null
         val countText = match.groupValues[1]
         val count = countText.toIntOrNull() ?: germanCountWords[countText] ?: return null
@@ -430,10 +457,7 @@ fun parsePhraseNavigationCommand(value: String, languageCode: String = "EN"): Ph
         }
     }
     if (normalized in setOf(
-            "first question",
-            "first question",
-            "go to first question",
-            "go to the first question",
+            "first",
             "start from the beginning",
         )
     ) {
@@ -442,25 +466,22 @@ fun parsePhraseNavigationCommand(value: String, languageCode: String = "EN"): Ph
 
     if (normalized in setOf(
             "previous",
-            "previous question",
-            "previous question",
+            "previous questions",
             "go back",
-            "go back one question",
             "back",
-            "back one question",
+            "back one",
         )
     ) {
         return PhraseNavigationCommand.PreviousPhrases(1)
     }
 
-    val skipQuestionTextPattern:Regex = Regex("^(skip) (.+) questions?$" )
-    val SkipText = skipQuestionTextPattern.matchEntire(normalized)?.groupValues?.get(1)
-
     val countText = englishPreviousPhrasesPattern.matchEntire(normalized)?.groupValues?.get(1)
         ?: return null
     val count = countText.toIntOrNull() ?: spokenPhraseCounts[countText] ?: return null
-    return count.takeIf { it > 0 }?.let(PhraseNavigationCommand::PreviousPhrases
-        .takeIf { SkipText?.isEmpty() ?: true  }
-        ?: PhraseNavigationCommand::NextPhrases
-    )
+    if (count <= 0) return null
+    return if (normalized.startsWith("skip ")) {
+        PhraseNavigationCommand.NextPhrases(count)
+    } else {
+        PhraseNavigationCommand.PreviousPhrases(count)
+    }
 }
