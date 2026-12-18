@@ -159,6 +159,45 @@ internal class AcousticVoiceMatcher(context: Context) {
         }
     }
 
+    fun recordAudio(
+        onReadyToRecord: (() -> Unit)? = null,
+        onComplete: (kotlin.Result<PcmAudio>) -> Unit,
+    ) {
+        if (closed || !busy.compareAndSet(false, true)) {
+            mainHandler.post {
+                onComplete(kotlin.Result.failure(IllegalStateException("Audio comparison is already running.")))
+            }
+            return
+        }
+        cancelled = false
+        executor.execute {
+            try {
+                check(!closed && !cancelled) { "Audio recording was cancelled." }
+                val ready = CountDownLatch(1)
+                mainHandler.post {
+                    try {
+                        if (!closed && !cancelled) onReadyToRecord?.invoke()
+                    } finally {
+                        ready.countDown()
+                    }
+                }
+                check(ready.await(3, TimeUnit.SECONDS)) { "Could not start microphone recording." }
+                val audio = recordUtterance()
+                if (!cancelled) mainHandler.post { onComplete(kotlin.Result.success(audio)) }
+            } catch (error: Exception) {
+                if (!closed && !cancelled) {
+                    mainHandler.post { onComplete(kotlin.Result.failure(error)) }
+                }
+            } finally {
+                recorder?.let { audioRecord ->
+                    runCatching { audioRecord.release() }
+                    recorder = null
+                }
+                busy.set(false)
+            }
+        }
+    }
+
     fun playAudio(audio: PcmAudio, onComplete: (kotlin.Result<Unit>) -> Unit) {
         if (closed) {
             mainHandler.post { onComplete(kotlin.Result.failure(IllegalStateException("Audio comparison is closed."))) }

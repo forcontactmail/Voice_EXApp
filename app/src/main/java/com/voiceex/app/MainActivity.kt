@@ -160,7 +160,7 @@ private data class AnswerReveal(val recognized: String, val expected: String)
 
 private enum class MicrophonePermissionPurpose {
     PRACTICE,
-    ACOUSTIC_TEST,
+    ACOUSTIC_RECORDING,
 }
 
 private data class PendingSpeech(
@@ -213,10 +213,11 @@ private data class PracticeUiState(
     val voiceStatus: String = "Loading voices...",
     val acousticAnswerMatchingEnabled: Boolean = false,
     val acousticComparisonUsesMicrophone: Boolean = false,
+    val acousticReferenceAudioReady: Boolean = false,
+    val acousticComparisonAudioReady: Boolean = false,
     val acousticTolerance: Int = 5,
     val acousticTestEnabled: Boolean = false,
     val acousticTestStatus: String = "",
-    val acousticComparisonAudioReady: Boolean = false,
     val acousticGraphReferenceAudio: PcmAudio? = null,
     val acousticGraphComparisonAudio: PcmAudio? = null,
     val recognitionCompleteSilenceHalfSeconds: Int = DEFAULT_RECOGNITION_COMPLETE_SILENCE_HALF_SECONDS,
@@ -264,7 +265,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
     private var textToSpeech: TextToSpeech? = null
     private var acousticVoiceMatcher: AcousticVoiceMatcher? = null
     private var microphonePermissionPurpose = MicrophonePermissionPurpose.PRACTICE
-    private var pendingMicrophoneComparison: Pair<String, PcmAudio>? = null
+    private var pendingAcousticRecordingWord: String? = null
+    private var acousticRecordingAttemptId = 0L
+    private var acousticReferenceGenerationId = 0L
+    private var acousticComparisonGenerationId = 0L
     private var acousticReferencePreview: AcousticWordAudio? = null
     private var acousticComparisonPreview: AcousticWordAudio? = null
     private var acousticMicrophoneRecording: PcmAudio? = null
@@ -313,16 +317,17 @@ class MainActivity : androidx.activity.ComponentActivity() {
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
         when (microphonePermissionPurpose) {
-            MicrophonePermissionPurpose.ACOUSTIC_TEST -> {
+            MicrophonePermissionPurpose.ACOUSTIC_RECORDING -> {
                 microphonePermissionPurpose = MicrophonePermissionPurpose.PRACTICE
-                if (granted && uiState.acousticTestEnabled) {
-                    pendingMicrophoneComparison?.let { runMicrophoneComparison(it.first, it.second) }
+                val word = pendingAcousticRecordingWord
+                pendingAcousticRecordingWord = null
+                if (granted && uiState.acousticTestEnabled && word != null) {
+                    runAcousticRecording(word)
                 } else if (!granted && uiState.acousticTestEnabled) {
-                    pendingMicrophoneComparison = null
                     updateState {
                         copy(
                             acousticTestEnabled = false,
-                            acousticTestStatus = "Allow microphone access in Android settings to run the sound comparison test.",
+                            acousticTestStatus = "Allow microphone access to record the comparison audio.",
                         )
                     }
                 }
@@ -434,11 +439,12 @@ class MainActivity : androidx.activity.ComponentActivity() {
                             onSegmentedRecognitionChange = ::saveSegmentedRecognition,
                             onRecognitionSilenceChange = ::saveRecognitionCompleteSilence,
                             onAcousticModeChange = ::saveAcousticMode,
-                            onAcousticMicrophoneInputChange = ::setAcousticMicrophoneInput,
                             onCompareAcousticWords = ::runAcousticComparison,
                             onAcousticToleranceChange = ::saveAcousticTolerance,
-                            onAcousticComparisonInputsChanged = ::clearAcousticGraph,
-                            onSpeakAcousticWord = ::speakAcousticWord,
+                            onAcousticInputChanged = ::clearAcousticInput,
+                            onGenerateAcousticAudio = ::generateAcousticAudio,
+                            onRecordAcousticAudio = ::recordAcousticComparison,
+                            onPlayAcousticAudio = ::playPreparedAcousticAudio,
                             onMistakeRepetitionsChange = ::saveMistakeRepetitions,
                             onMistakeThresholdChange = ::saveMistakeThreshold,
                             onOpenHistory = ::loadHistory,
@@ -741,16 +747,24 @@ class MainActivity : androidx.activity.ComponentActivity() {
         }
     }
 
-    private fun setAcousticMicrophoneInput(enabled: Boolean) {
+    private fun clearAcousticInput(isReference: Boolean) {
         acousticVoiceMatcher?.cancel()
-        pendingMicrophoneComparison = null
-        acousticMicrophoneRecording = null
+        pendingAcousticRecordingWord = null
+        acousticRecordingAttemptId++
+        if (isReference) {
+            acousticReferenceGenerationId++
+            acousticReferencePreview = null
+        } else {
+            acousticComparisonGenerationId++
+            acousticComparisonPreview = null
+            acousticMicrophoneRecording = null
+        }
         updateState {
             copy(
-                acousticComparisonUsesMicrophone = enabled,
                 acousticTestEnabled = false,
                 acousticTestStatus = "",
-                acousticComparisonAudioReady = false,
+                acousticReferenceAudioReady = if (isReference) false else acousticReferenceAudioReady,
+                acousticComparisonAudioReady = if (isReference) acousticComparisonAudioReady else false,
                 acousticGraphReferenceAudio = null,
                 acousticGraphComparisonAudio = null,
             )
@@ -763,39 +777,160 @@ class MainActivity : androidx.activity.ComponentActivity() {
             ?: if (voiceCode == "RU") uiState.selectedRussianVoice else uiState.selectedEnglishVoice
     }
 
-    private fun speakAcousticWord(word: String, isComparisonWord: Boolean) {
-        if (isComparisonWord && uiState.acousticComparisonUsesMicrophone) {
-            val recording = acousticMicrophoneRecording
-            if (recording == null) {
-                updateState { copy(acousticTestStatus = "Record the comparison word before playing it back.") }
-            } else {
-                playAcousticAudio(recording, "microphone recording")
-            }
+    private fun generateAcousticAudio(word: String, isComparisonWord: Boolean) {
+        val trimmedWord = word.trim()
+        if (trimmedWord.isBlank()) {
+            updateState { copy(acousticTestStatus = "Enter a word before generating audio.") }
             return
         }
-        val trimmedWord = word.trim()
-        if (trimmedWord.isBlank()) return
+        acousticVoiceMatcher?.cancel()
+        val generationId = if (isComparisonWord) {
+            ++acousticComparisonGenerationId
+        } else {
+            ++acousticReferenceGenerationId
+        }
+        if (isComparisonWord) {
+            acousticComparisonPreview = null
+            acousticMicrophoneRecording = null
+        } else {
+            acousticReferencePreview = null
+        }
 
         val language = uiState.currentAnswerRecognitionLanguage
         val voiceName = selectedAcousticVoice(language)
-        val cachedAudio = if (isComparisonWord) acousticComparisonPreview else acousticReferencePreview
-        if (cachedAudio?.matches(trimmedWord, language, voiceName) == true) {
-            playAcousticAudio(cachedAudio.audio, trimmedWord)
-            return
+        updateState {
+            copy(
+                acousticTestEnabled = true,
+                acousticTestStatus = "Generating ${if (isComparisonWord) "comparison" else "reference"} audio for \"$trimmedWord\"...",
+                acousticComparisonUsesMicrophone = if (isComparisonWord) {
+                    false
+                } else {
+                    acousticComparisonUsesMicrophone
+                },
+                acousticReferenceAudioReady = if (isComparisonWord) acousticReferenceAudioReady else false,
+                acousticComparisonAudioReady = if (isComparisonWord) false else acousticComparisonAudioReady,
+                acousticGraphReferenceAudio = null,
+                acousticGraphComparisonAudio = null,
+            )
         }
 
-        updateState { copy(acousticTestStatus = "Preparing the saved sound for \"$trimmedWord\"...") }
         getAcousticVoiceMatcher().synthesizeReference(trimmedWord, language, voiceName) { result ->
             result.onSuccess { audio ->
+                val stillCurrent = if (isComparisonWord) {
+                    generationId == acousticComparisonGenerationId
+                } else {
+                    generationId == acousticReferenceGenerationId
+                }
+                if (!stillCurrent) return@onSuccess
                 val preview = AcousticWordAudio(trimmedWord, language, voiceName, audio)
                 if (isComparisonWord) acousticComparisonPreview = preview else acousticReferencePreview = preview
-                playAcousticAudio(audio, trimmedWord)
-            }.onFailure { error ->
                 updateState {
-                    copy(acousticTestStatus = "Could not prepare \"$trimmedWord\": ${error.message ?: "TTS error"}.")
+                    copy(
+                        acousticTestEnabled = false,
+                        acousticReferenceAudioReady = if (isComparisonWord) acousticReferenceAudioReady else true,
+                        acousticComparisonAudioReady = if (isComparisonWord) true else acousticComparisonAudioReady,
+                        acousticTestStatus = "${if (isComparisonWord) "Comparison" else "Reference"} audio ready. Press «Прослушать» to play it.",
+                    )
+                }
+            }.onFailure { error ->
+                val stillCurrent = if (isComparisonWord) {
+                    generationId == acousticComparisonGenerationId
+                } else {
+                    generationId == acousticReferenceGenerationId
+                }
+                if (stillCurrent) updateState {
+                    copy(
+                        acousticTestEnabled = false,
+                        acousticTestStatus = "Could not generate audio for \"$trimmedWord\": ${error.message ?: "TTS error"}.",
+                    )
                 }
             }
         }
+    }
+
+    private fun recordAcousticComparison(word: String) {
+        val trimmedWord = word.trim()
+        if (trimmedWord.isBlank()) {
+            updateState { copy(acousticTestStatus = "Enter the comparison word before recording audio.") }
+            return
+        }
+        acousticVoiceMatcher?.cancel()
+        acousticComparisonGenerationId++
+        acousticComparisonPreview = null
+        acousticMicrophoneRecording = null
+        val attemptId = ++acousticRecordingAttemptId
+        pendingAcousticRecordingWord = trimmedWord
+        updateState {
+            copy(
+                acousticComparisonUsesMicrophone = true,
+                acousticComparisonAudioReady = false,
+                acousticTestEnabled = true,
+                acousticTestStatus = "Preparing to record \"$trimmedWord\"...",
+                acousticGraphReferenceAudio = null,
+                acousticGraphComparisonAudio = null,
+            )
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            microphonePermissionPurpose = MicrophonePermissionPurpose.ACOUSTIC_RECORDING
+            microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+        } else {
+            runAcousticRecording(trimmedWord, attemptId)
+        }
+    }
+
+    private fun runAcousticRecording(word: String, permissionAttemptId: Long? = null) {
+        val attemptId = permissionAttemptId ?: acousticRecordingAttemptId
+        if (attemptId != acousticRecordingAttemptId) return
+        pendingAcousticRecordingWord = null
+        getAcousticVoiceMatcher().recordAudio(
+            onReadyToRecord = {
+                updateState { copy(acousticTestStatus = "Speak \"$word\" now. Recording listens for up to 8 seconds.") }
+            },
+        ) { result ->
+            if (attemptId != acousticRecordingAttemptId) return@recordAudio
+            result.onSuccess { audio ->
+                acousticMicrophoneRecording = audio
+                updateState {
+                    copy(
+                        acousticTestEnabled = false,
+                        acousticComparisonUsesMicrophone = true,
+                        acousticComparisonAudioReady = true,
+                        acousticTestStatus = "Recorded audio for \"$word\" is ready. Press «Прослушать» to check it.",
+                    )
+                }
+            }.onFailure { error ->
+                updateState {
+                    copy(
+                        acousticTestEnabled = false,
+                        acousticComparisonAudioReady = false,
+                        acousticTestStatus = "Could not record audio: ${error.message ?: "microphone error"}.",
+                    )
+                }
+            }
+        }
+    }
+
+    private fun playPreparedAcousticAudio(word: String, isComparisonWord: Boolean) {
+        val trimmedWord = word.trim()
+        if (isComparisonWord && uiState.acousticComparisonUsesMicrophone) {
+            val recording = acousticMicrophoneRecording
+            if (recording != null) {
+                playAcousticAudio(recording, "microphone recording")
+            } else {
+                updateState { copy(acousticTestStatus = "Record the comparison audio first.") }
+            }
+            return
+        }
+        val language = uiState.currentAnswerRecognitionLanguage
+        val voiceName = selectedAcousticVoice(language)
+        val prepared = if (isComparisonWord) acousticComparisonPreview else acousticReferencePreview
+        if (prepared?.matches(trimmedWord, language, voiceName) != true) {
+            updateState { copy(acousticTestStatus = "Generate the audio before playing it.") }
+            return
+        }
+        playAcousticAudio(prepared.audio, trimmedWord)
     }
 
     private fun playAcousticAudio(audio: PcmAudio, label: String) {
@@ -806,19 +941,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     copy(acousticTestStatus = "Could not play saved audio: ${error.message ?: "playback error"}.")
                 }
             }
-        }
-    }
-
-    private fun clearAcousticGraph() {
-        acousticVoiceMatcher?.cancel()
-        pendingMicrophoneComparison = null
-        updateState {
-            copy(
-                acousticTestEnabled = false,
-                acousticTestStatus = "",
-                acousticGraphReferenceAudio = null,
-                acousticGraphComparisonAudio = null,
-            )
         }
     }
 
@@ -841,70 +963,46 @@ class MainActivity : androidx.activity.ComponentActivity() {
         val referencePreview = acousticReferencePreview
             ?.takeIf { it.matches(normalizedReference, language, voiceName) }
         if (referencePreview == null) {
-            updateState { copy(acousticTestStatus = "Press «Озвучить» beside the reference word first.") }
+            updateState { copy(acousticTestStatus = "Generate the reference audio first.") }
+            return
+        }
+
+        val microphoneComparison = uiState.acousticComparisonUsesMicrophone
+        val comparisonAudio = if (microphoneComparison) {
+            acousticMicrophoneRecording
+        } else {
+            acousticComparisonPreview
+                ?.takeIf { it.matches(normalizedComparison, language, voiceName) }
+                ?.audio
+        }
+        if (comparisonAudio == null) {
+            updateState {
+                copy(
+                    acousticTestStatus = if (microphoneComparison) {
+                        "Record the comparison audio first."
+                    } else {
+                        "Generate the comparison audio first."
+                    },
+                )
+            }
             return
         }
 
         updateState {
             copy(
                 acousticTestEnabled = true,
-                acousticTestStatus = if (acousticComparisonUsesMicrophone) {
-                    "Recording the comparison word..."
-                } else {
-                    "Comparing the saved TTS audio..."
-                },
+                acousticTestStatus = "Comparing the prepared audio...",
                 acousticGraphReferenceAudio = null,
                 acousticGraphComparisonAudio = null,
-                acousticComparisonAudioReady = false,
             )
         }
-        if (uiState.acousticComparisonUsesMicrophone) {
-            val savedRecording = acousticMicrophoneRecording
-            if (savedRecording != null) {
-                getAcousticVoiceMatcher().compareSamples(referencePreview.audio, savedRecording) { result ->
-                    completeAcousticComparison(
-                        result,
-                        normalizedReference,
-                        "",
-                        microphoneComparison = true,
-                    )
-                }
-                return
-            }
-            pendingMicrophoneComparison = normalizedReference to referencePreview.audio
-            if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
-                PackageManager.PERMISSION_GRANTED
-            ) {
-                microphonePermissionPurpose = MicrophonePermissionPurpose.ACOUSTIC_TEST
-                microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
-            } else {
-                runMicrophoneComparison(normalizedReference, referencePreview.audio)
-            }
-            return
-        }
-
-        if (normalizedComparison.isBlank()) {
-            updateState {
-                copy(
-                    acousticTestEnabled = false,
-                    acousticTestStatus = "Enter a comparison word first.",
-                )
-            }
-            return
-        }
-        val comparisonPreview = acousticComparisonPreview
-            ?.takeIf { it.matches(normalizedComparison, language, voiceName) }
-        if (comparisonPreview == null) {
-            updateState {
-                copy(
-                    acousticTestEnabled = false,
-                    acousticTestStatus = "Press «Озвучить» beside the comparison word first.",
-                )
-            }
-            return
-        }
-        getAcousticVoiceMatcher().compareSamples(referencePreview.audio, comparisonPreview.audio) { result ->
-            completeAcousticComparison(result, normalizedReference, normalizedComparison, microphoneComparison = false)
+        getAcousticVoiceMatcher().compareSamples(referencePreview.audio, comparisonAudio) { result ->
+            completeAcousticComparison(
+                result,
+                normalizedReference,
+                normalizedComparison,
+                microphoneComparison,
+            )
         }
     }
 
@@ -912,20 +1010,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
         val bounded = tolerance.coerceIn(0, 10)
         getPreferences(MODE_PRIVATE).edit().putInt(ACOUSTIC_TOLERANCE_KEY, bounded).apply()
         updateState { copy(acousticTolerance = bounded) }
-    }
-
-    private fun runMicrophoneComparison(referenceWord: String, referenceAudio: PcmAudio) {
-        pendingMicrophoneComparison = null
-        getAcousticVoiceMatcher().compareWithMicrophone(
-            referenceAudio,
-            onReadyToRecord = {
-                updateState {
-                    copy(acousticTestStatus = "Speak the comparison word now. The microphone listens for up to 8 seconds.")
-                }
-            },
-        ) { result ->
-            completeAcousticComparison(result, referenceWord, "", microphoneComparison = true)
-        }
     }
 
     private fun completeAcousticComparison(
@@ -943,7 +1027,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
             updateState {
                 copy(
                     acousticTestEnabled = false,
-                    acousticComparisonAudioReady = microphoneComparison,
+                    acousticComparisonAudioReady = true,
                     acousticGraphReferenceAudio = audioComparison.referenceAudio,
                     acousticGraphComparisonAudio = audioComparison.comparisonAudio,
                     acousticTestStatus = if (microphoneComparison) {
@@ -3152,11 +3236,12 @@ private fun VoicePracticeScreen(
     onSegmentedRecognitionChange: (Boolean) -> Unit,
     onRecognitionSilenceChange: (Int) -> Unit,
     onAcousticModeChange: (Boolean) -> Unit,
-    onAcousticMicrophoneInputChange: (Boolean) -> Unit,
     onCompareAcousticWords: (String, String) -> Unit,
     onAcousticToleranceChange: (Int) -> Unit,
-    onAcousticComparisonInputsChanged: () -> Unit,
-    onSpeakAcousticWord: (String, Boolean) -> Unit,
+    onAcousticInputChanged: (Boolean) -> Unit,
+    onGenerateAcousticAudio: (String, Boolean) -> Unit,
+    onRecordAcousticAudio: (String) -> Unit,
+    onPlayAcousticAudio: (String, Boolean) -> Unit,
     onMistakeRepetitionsChange: (Int) -> Unit,
     onMistakeThresholdChange: (Int) -> Unit,
     onOpenHistory: () -> Unit,
@@ -3186,7 +3271,7 @@ private fun VoicePracticeScreen(
     val focusManager = LocalFocusManager.current
     var acousticReferenceWord by remember { mutableStateOf("") }
     var acousticComparisonWord by remember { mutableStateOf("") }
-    var acousticGraphSelection by remember { mutableStateOf<Int?>(null) }
+    var acousticGraphsOpen by remember { mutableStateOf(false) }
     val selectedDictionaryPaths = selectedAssetPaths(state.assetHierarchy).sorted()
     val filterStorageKey = remember(selectedDictionaryPaths) {
         "voicePractice.savedTestFilters.${selectedDictionaryPaths.joinToString("|")}"
@@ -3505,36 +3590,34 @@ private fun VoicePracticeScreen(
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
                         OutlinedTextField(
                             value = acousticReferenceWord,
                             onValueChange = {
                                 acousticReferenceWord = it
-                                acousticGraphSelection = null
-                                onAcousticComparisonInputsChanged()
+                                acousticGraphsOpen = false
+                                onAcousticInputChanged(true)
                             },
                             modifier = Modifier.weight(1f),
-                            label = { Text("Reference word") },
+                            label = { Text("Эталонное слово") },
                             singleLine = true,
                         )
                         OutlinedButton(
-                            onClick = { onSpeakAcousticWord(acousticReferenceWord, false) },
-                            enabled = !state.isActive && acousticReferenceWord.isNotBlank(),
+                            onClick = { onGenerateAcousticAudio(acousticReferenceWord, false) },
+                            enabled = !state.isActive && !state.acousticTestEnabled &&
+                                acousticReferenceWord.isNotBlank(),
                         ) {
-                            Text("Озвучить")
+                            Text("Сформировать аудио")
                         }
                     }
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Checkbox(
-                            checked = state.acousticComparisonUsesMicrophone,
-                            onCheckedChange = { enabled ->
-                                if (enabled) acousticComparisonWord = ""
-                                acousticGraphSelection = null
-                                onAcousticComparisonInputsChanged()
-                                onAcousticMicrophoneInputChange(enabled)
-                            },
-                        )
-                        Text("Ввести с микрофона", color = Ink, fontSize = 13.sp)
+                    if (state.acousticReferenceAudioReady) {
+                        OutlinedButton(
+                            onClick = { onPlayAcousticAudio(acousticReferenceWord, false) },
+                            enabled = !state.isActive,
+                        ) {
+                            Text("Прослушать эталон")
+                        }
                     }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
@@ -3545,39 +3628,50 @@ private fun VoicePracticeScreen(
                             value = acousticComparisonWord,
                             onValueChange = {
                                 acousticComparisonWord = it
-                                acousticGraphSelection = null
-                                onAcousticComparisonInputsChanged()
+                                acousticGraphsOpen = false
+                                onAcousticInputChanged(false)
                             },
-                            enabled = !state.acousticComparisonUsesMicrophone,
                             modifier = Modifier.weight(1f),
-                            label = { Text("Comparison word") },
+                            label = { Text("Проверяемое слово") },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
                             keyboardActions = KeyboardActions(
-                                onDone = {
-                                    focusManager.clearFocus()
-                                    onCompareAcousticWords(acousticReferenceWord, acousticComparisonWord)
-                                },
+                                onDone = { focusManager.clearFocus() },
                             ),
                         )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         OutlinedButton(
-                            onClick = { onSpeakAcousticWord(acousticComparisonWord, true) },
-                            enabled = !state.isActive &&
-                                if (state.acousticComparisonUsesMicrophone) {
-                                    state.acousticComparisonAudioReady
-                                } else {
-                                    acousticComparisonWord.isNotBlank()
-                                },
+                            onClick = { onGenerateAcousticAudio(acousticComparisonWord, true) },
+                            enabled = !state.isActive && !state.acousticTestEnabled &&
+                                acousticComparisonWord.isNotBlank(),
+                            modifier = Modifier.weight(1f),
                         ) {
-                            Text("Озвучить")
+                            Text("Сформировать аудио")
+                        }
+                        OutlinedButton(
+                            onClick = { onRecordAcousticAudio(acousticComparisonWord) },
+                            enabled = !state.isActive && !state.acousticTestEnabled &&
+                                acousticComparisonWord.isNotBlank(),
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Записать аудио")
+                        }
+                    }
+                    if (state.acousticComparisonAudioReady) {
+                        OutlinedButton(
+                            onClick = { onPlayAcousticAudio(acousticComparisonWord, true) },
+                            enabled = !state.isActive,
+                        ) {
+                            Text("Прослушать проверяемое аудио")
                         }
                     }
                     Text(
-                        if (state.acousticComparisonUsesMicrophone) {
-                            "Compare the saved TTS reference with one recording from the microphone."
-                        } else {
-                            "Preview both words first; the exact previewed audio is used for comparison."
-                        },
+                        "Сравнение доступно после подготовки эталонного и проверяемого аудио. " +
+                            "Для второго слова можно сгенерировать TTS или сделать запись с микрофона.",
                         color = Muted,
                         fontSize = 11.sp,
                         lineHeight = 16.sp,
@@ -3587,32 +3681,21 @@ private fun VoicePracticeScreen(
                             onCompareAcousticWords(acousticReferenceWord, acousticComparisonWord)
                         },
                         enabled = !state.isActive && !state.acousticTestEnabled &&
+                            state.acousticReferenceAudioReady &&
+                            state.acousticComparisonAudioReady &&
                             acousticReferenceWord.isNotBlank() &&
-                            (state.acousticComparisonUsesMicrophone || acousticComparisonWord.isNotBlank()),
+                            acousticComparisonWord.isNotBlank(),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text("Сравнить звук")
                     }
-                    Row(
+                    OutlinedButton(
+                        onClick = { acousticGraphsOpen = true },
+                        enabled = state.acousticGraphReferenceAudio != null &&
+                            state.acousticGraphComparisonAudio != null,
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        OutlinedButton(
-                            onClick = { acousticGraphSelection = 1 },
-                            enabled = state.acousticGraphReferenceAudio != null &&
-                                state.acousticGraphComparisonAudio != null,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("График 1")
-                        }
-                        OutlinedButton(
-                            onClick = { acousticGraphSelection = 2 },
-                            enabled = state.acousticGraphReferenceAudio != null &&
-                                state.acousticGraphComparisonAudio != null,
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("График 2")
-                        }
+                        Text("Графики")
                     }
                     if (state.acousticTestStatus.isNotBlank()) {
                         Text(
@@ -3630,15 +3713,14 @@ private fun VoicePracticeScreen(
                             lineHeight = 22.sp,
                         )
                     }
-                    if (acousticGraphSelection != null) {
+                    if (acousticGraphsOpen) {
                         val referenceAudio = state.acousticGraphReferenceAudio
                         val comparisonAudio = state.acousticGraphComparisonAudio
                         if (referenceAudio != null && comparisonAudio != null) {
                             AcousticWaveformDialog(
                                 referenceAudio = referenceAudio,
                                 comparisonAudio = comparisonAudio,
-                                graphNumber = requireNotNull(acousticGraphSelection),
-                                onDismiss = { acousticGraphSelection = null },
+                                onDismiss = { acousticGraphsOpen = false },
                             )
                         }
                     }
@@ -4027,7 +4109,6 @@ private fun VoicePracticeScreen(
 private fun AcousticWaveformDialog(
     referenceAudio: PcmAudio,
     comparisonAudio: PcmAudio,
-    graphNumber: Int,
     onDismiss: () -> Unit,
 ) {
     val referenceWaveform = remember(referenceAudio) { AcousticMatcher.waveform(referenceAudio) }
@@ -4035,19 +4116,14 @@ private fun AcousticWaveformDialog(
     val comparisonTimeScale = remember(referenceWaveform, comparisonWaveform) {
         AcousticMatcher.areaMatchedDurationScale(referenceWaveform, comparisonWaveform)
     }
-    val selectedWaveform = if (graphNumber == 1) referenceWaveform else comparisonWaveform
-    val displayedDuration = if (graphNumber == 1) {
-        referenceWaveform.durationSeconds
-    } else {
-        comparisonWaveform.durationSeconds * comparisonTimeScale
-    }
-    val horizontalRange = maxOf(referenceWaveform.durationSeconds, displayedDuration).coerceAtLeast(1e-6)
+    val adjustedComparisonDuration = comparisonWaveform.durationSeconds * comparisonTimeScale
+    val horizontalRange = maxOf(referenceWaveform.durationSeconds, adjustedComparisonDuration).coerceAtLeast(1e-6)
     val maxAmplitude = maxOf(
         referenceWaveform.amplitudes.maxOrNull() ?: 0.0,
         comparisonWaveform.amplitudes.maxOrNull() ?: 0.0,
     ).coerceAtLeast(1e-9)
-    val graphColor = if (graphNumber == 1) Color(0xFF1976D2) else Color(0xFFD84343)
-    val selectedArea = selectedWaveform.area
+    val referenceColor = Color(0xFF1976D2)
+    val comparisonColor = Color(0xFFD84343)
     val adjustedComparisonArea = comparisonWaveform.area * comparisonTimeScale
 
     Dialog(onDismissRequest = onDismiss) {
@@ -4060,12 +4136,17 @@ private fun AcousticWaveformDialog(
                 modifier = Modifier.padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text(
-                    if (graphNumber == 1) "График 1 — эталон" else "График 2 — проверяемая запись",
-                    color = Ink,
-                    fontSize = 20.sp,
-                    fontWeight = FontWeight.SemiBold,
-                )
+                Text("Сравнение звуковых огибающих", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(12.dp).background(referenceColor, RoundedCornerShape(6.dp)))
+                        Text(" Эталон (1)", color = Ink, fontSize = 12.sp)
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(Modifier.size(12.dp).background(comparisonColor, RoundedCornerShape(6.dp)))
+                        Text(" Проверяемая запись (2)", color = Ink, fontSize = 12.sp)
+                    }
+                }
                 Text(
                     "Огибающая амплитуды по времени; общий масштаб амплитуды для обоих графиков.",
                     color = Muted,
@@ -4084,7 +4165,7 @@ private fun AcousticWaveformDialog(
                     drawLine(Ink, Offset(left, top), Offset(left, bottom), strokeWidth = 1.5.dp.toPx())
                     drawLine(Ink, Offset(left, bottom), Offset(right, bottom), strokeWidth = 1.5.dp.toPx())
 
-                    fun drawWaveform(values: DoubleArray, durationSeconds: Double) {
+                    fun drawWaveform(values: DoubleArray, durationSeconds: Double, color: Color) {
                         val path = Path()
                         values.forEachIndexed { index, value ->
                             val timeSeconds = durationSeconds * index / values.lastIndex.coerceAtLeast(1)
@@ -4095,41 +4176,34 @@ private fun AcousticWaveformDialog(
                         }
                         drawPath(
                             path = path,
-                            color = graphColor,
+                            color = color,
                             style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
                         )
                     }
 
-                    drawWaveform(selectedWaveform.amplitudes, displayedDuration)
+                    drawWaveform(referenceWaveform.amplitudes, referenceWaveform.durationSeconds, referenceColor)
+                    drawWaveform(comparisonWaveform.amplitudes, adjustedComparisonDuration, comparisonColor)
                 }
                 Text(
                     "Время: 0–${"%.2f".format(Locale.US, horizontalRange)} с    Амплитуда: RMS",
                     color = Muted,
                     fontSize = 11.sp,
                 )
-                if (graphNumber == 1) {
-                    Text(
-                        "Длительность: ${"%.3f".format(Locale.US, referenceWaveform.durationSeconds)} с · " +
-                            "площадь: ${"%.4f".format(Locale.US, selectedArea)}",
-                        color = Ink,
-                        fontSize = 12.sp,
-                    )
-                } else {
-                    val action = if (comparisonTimeScale >= 1.0) "растянута" else "сжата"
-                    Text(
-                        "Длительность до: ${"%.3f".format(Locale.US, comparisonWaveform.durationSeconds)} с · " +
-                            "$action ×${"%.3f".format(Locale.US, comparisonTimeScale)} · " +
-                            "после: ${"%.3f".format(Locale.US, displayedDuration)} с",
-                        color = Ink,
-                        fontSize = 12.sp,
-                    )
-                    Text(
-                        "Площадь 1: ${"%.4f".format(Locale.US, referenceWaveform.area)} · " +
-                            "площадь 2 после подгонки: ${"%.4f".format(Locale.US, adjustedComparisonArea)}",
-                        color = Muted,
-                        fontSize = 11.sp,
-                    )
-                }
+                val action = if (comparisonTimeScale >= 1.0) "растянута" else "сжата"
+                Text(
+                    "Запись: ${"%.3f".format(Locale.US, comparisonWaveform.durationSeconds)} с → " +
+                        "$action ×${"%.3f".format(Locale.US, comparisonTimeScale)} → " +
+                        "${"%.3f".format(Locale.US, adjustedComparisonDuration)} с " +
+                        "(эталон: ${"%.3f".format(Locale.US, referenceWaveform.durationSeconds)} с)",
+                    color = Ink,
+                    fontSize = 12.sp,
+                )
+                Text(
+                    "Площадь 1: ${"%.4f".format(Locale.US, referenceWaveform.area)} · " +
+                        "площадь 2 после подгонки: ${"%.4f".format(Locale.US, adjustedComparisonArea)}",
+                    color = Muted,
+                    fontSize = 11.sp,
+                )
                 TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) {
                     Text("Закрыть")
                 }
