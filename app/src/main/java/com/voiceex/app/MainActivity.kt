@@ -748,6 +748,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
     }
 
     private fun clearAcousticInput(isReference: Boolean) {
+        val keepMicrophoneRecording = !isReference &&
+            !uiState.acousticTestEnabled &&
+            uiState.acousticComparisonUsesMicrophone &&
+            acousticMicrophoneRecording != null
         acousticVoiceMatcher?.cancel()
         pendingAcousticRecordingWord = null
         acousticRecordingAttemptId++
@@ -757,14 +761,22 @@ class MainActivity : androidx.activity.ComponentActivity() {
         } else {
             acousticComparisonGenerationId++
             acousticComparisonPreview = null
-            acousticMicrophoneRecording = null
+            if (!keepMicrophoneRecording) acousticMicrophoneRecording = null
         }
         updateState {
             copy(
                 acousticTestEnabled = false,
-                acousticTestStatus = "",
+                acousticTestStatus = if (keepMicrophoneRecording) {
+                    "Recorded audio retained. The comparison word label was updated."
+                } else {
+                    ""
+                },
                 acousticReferenceAudioReady = if (isReference) false else acousticReferenceAudioReady,
-                acousticComparisonAudioReady = if (isReference) acousticComparisonAudioReady else false,
+                acousticComparisonAudioReady = if (isReference) {
+                    acousticComparisonAudioReady
+                } else {
+                    keepMicrophoneRecording
+                },
                 acousticGraphReferenceAudio = null,
                 acousticGraphComparisonAudio = null,
             )
@@ -849,11 +861,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
     }
 
     private fun recordAcousticComparison(word: String) {
-        val trimmedWord = word.trim()
-        if (trimmedWord.isBlank()) {
-            updateState { copy(acousticTestStatus = "Enter the comparison word before recording audio.") }
-            return
-        }
+        if (uiState.isActive) pausePractice()
+        val trimmedWord = word.trim().ifBlank { "comparison word" }
         acousticVoiceMatcher?.cancel()
         acousticComparisonGenerationId++
         acousticComparisonPreview = null
@@ -3654,8 +3663,7 @@ private fun VoicePracticeScreen(
                         }
                         OutlinedButton(
                             onClick = { onRecordAcousticAudio(acousticComparisonWord) },
-                            enabled = !state.isActive && !state.acousticTestEnabled &&
-                                acousticComparisonWord.isNotBlank(),
+                            enabled = !state.acousticTestEnabled,
                             modifier = Modifier.weight(1f),
                         ) {
                             Text("Записать аудио")
