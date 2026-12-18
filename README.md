@@ -28,18 +28,16 @@ The German entries in `app/src/main/assets/dictionary/DE/DE_phrases.txt` and `DE
 
 ### Voice commands
 
-Say the command phrases in English using the selected study-language recognizer. Every voice command must start with **“QUESTIONS”**:
+Say these commands in English (the selected English recognition locale is used):
 
-- **Switch practice list:** “QUESTIONS Start Phrases” or “QUESTIONS Start Words”.
-- **Repeat the current question:** “QUESTIONS Repeat”.
-- **Move to the next question:** “QUESTIONS Skip”.
-- **Go back one question:** “QUESTIONS Previous Questions” or “QUESTIONS Go Back One”.
-- **Go back several questions:** “QUESTIONS Go Back Three Questions”, “QUESTIONS Previous Two Questions”, or use a number, for example “QUESTIONS Go Back 4 Questions”. The position stops at the first question if the requested number goes past the beginning.
-- **Return to the beginning:** “QUESTIONS First” or “QUESTIONS Start from the Beginning”.
-- **Restart practice:** “QUESTIONS Restart” starts a new session using the currently selected test filter.
-- **Hear the current question's error count:** “QUESTIONS Errors” reads its `ERROR_COUNT` value. An unanswered question is announced as not answered yet.
-- **Hear your first-try rating:** “QUESTIONS Rating”. The app reports how many unique questions you have answered and the percentage answered correctly on the first attempt. The rating is kept only for the current app session and resets when you restart the app, change the question list, or clear it.
-- **Clear your first-try rating:** “QUESTIONS Clear Rating”. This resets the current statistics so a new rating starts from zero.
+- **Switch practice list:** “Start Phrases” or “Start Words”.
+- **Repeat the current question:** “Repeat question” or “Repeat”.
+- **Move to the next question:** “Skip question” or “Skip”.
+- **Go back one question:** “Previous question” or “Go back one question”.
+- **Go back several questions:** “Go back three questions”, “Previous two questions”, or use a number, for example “Go back 4 questions”. The position stops at the first question if the requested number goes past the beginning.
+- **Return to the beginning:** “First question” or “Start from the beginning”.
+- **Hear your first-try rating:** “Rating”. The app reports how many unique questions you have answered and the percentage answered correctly on the first attempt. The rating is kept only for the current app session and resets when you restart the app, change the question list, or clear it.
+- **Clear your first-try rating:** “Clear rating”. This resets the current statistics so a new rating starts from zero.
 
 During practice, press **Pause** to stop the session and release the microphone while keeping the current question and session history. Press **Resume** to hear the current prompt again and continue; **Reset** ends the current session.
 

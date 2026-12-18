@@ -255,7 +255,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
     private var lastCompletedSessionId: Long? = null
     private var currentSessionQuestionId: Long? = null
     private var isWorkingOnMistakes = false
-    private var currentSelectedTestFilter: TestFilter? = null
 
     private val backupCreateLauncher =
         registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
@@ -342,7 +341,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
                             state = uiState,
                             onHierarchyChanged = ::saveAssetHierarchySelection,
                             onStartPractice = { testFilter ->
-                                currentSelectedTestFilter = testFilter
                                 when {
                                     uiState.isActive -> pausePractice()
                                     uiState.isPaused -> resumePractice()
@@ -350,7 +348,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
                                     else -> requestMicrophoneAndStart(testFilter)
                                 }
                             },
-                            onSelectTestFilter = { currentSelectedTestFilter = it },
                             onResetPractice = ::resetPractice,
                             onImport = ::importPhrases,
                             onSavePhrases = ::savePhrases,
@@ -1437,69 +1434,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
         }
     }
 
-    private fun restartPracticeWithCurrentFilter() {
-        cancelRecognition()
-        cancelSpeech()
-        stopPracticeService()
-        finishHistorySession()
-        currentSessionQuestionId = null
-        lastCompletedSessionId = null
-        isWorkingOnMistakes = false
-        updateState {
-            copy(
-                practiceQuestionOverrideIds = null,
-                practiceQuestionIds = emptyList(),
-                currentQuestion = null,
-                currentIndex = 0,
-                isActive = false,
-                isPaused = false,
-                firstTryRating = FirstTryRating(),
-                reveal = null,
-                workOnMistakesAvailable = false,
-                feedback = "Starting a new practice session.",
-                recognitionStatus = "",
-            )
-        }
-        requestMicrophoneAndStart(currentSelectedTestFilter)
-    }
-
-    private fun reportCurrentQuestionErrors() {
-        val questionId = uiState.currentQuestion?.questionId
-        if (questionId == null) {
-            resumeListeningAfterCommandError("There is no current question to report.")
-            return
-        }
-        val errorCount = try {
-            practiceDatabase.loadQuestion(questionId)?.errorCount
-                ?: run {
-                    resumeListeningAfterCommandError("Could not load the current question's error count.")
-                    return
-                }
-        } catch (error: SQLiteException) {
-            resumeListeningAfterCommandError(
-                "Could not load the current question's error count: ${error.message}",
-            )
-            return
-        }
-        val isGerman = uiState.studyLanguageCode == "DE"
-        val message = if (errorCount == PracticeDatabase.UNANSWERED_ERROR_COUNT) {
-            if (isGerman) "Diese Frage wurde noch nicht beantwortet." else "This question has not been answered yet."
-        } else if (isGerman) {
-            "Fehler: $errorCount."
-        } else {
-            "Errors: $errorCount."
-        }
-        updateState { copy(feedback = message, recognitionStatus = "") }
-        speak(message, uiState.currentAnswerRecognitionLanguage) {
-            if (uiState.isActive) startListening(uiState.currentAnswerRecognitionLanguage)
-        }
-    }
-
-    private fun resumeListeningAfterCommandError(message: String) {
-        updateState { copy(recognitionStatus = message) }
-        if (uiState.isActive) startListening(uiState.currentAnswerRecognitionLanguage)
-    }
-
     private fun startWorkOnMistakes(sourceSessionId: Long?) {
         if (sourceSessionId == null) return
         if (uiState.workOnMistakeRepetitions == 0) {
@@ -1679,7 +1613,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 isActive = true,
                 isPaused = false,
                 reveal = null,
-                feedback = "Say the ${Locale(phrase.answerLanguageCode.lowercase(Locale.US)).getDisplayLanguage(Locale.ENGLISH)} translation. Start every voice command with QUESTIONS.",
+                feedback = "Say the ${Locale(phrase.answerLanguageCode.lowercase(Locale.US)).getDisplayLanguage(Locale.ENGLISH)} translation. Repeat, skip, navigate, rating, and clear rating voice commands are available.",
                 recognitionStatus = "Listen to the source phrase...",
             )
         }
@@ -1969,24 +1903,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
             return
         }
         val languageCode = uiState.studyLanguageCode
-        if (alternativesArray.any { segment ->
-                segment.any { isRestartQuestionsCommand(it, languageCode) }
-            }
-        ) {
-            restartPracticeWithCurrentFilter()
-            return
-        }
-        if (alternativesArray.any { segment ->
-                segment.any { isQuestionsErrorsCommand(it, languageCode) }
-            }
-        ) {
-            reportCurrentQuestionErrors()
-            return
-        }
         if (alternativesArray.any { segment -> segment.any { isStartPhrasesCommand(it, languageCode) } } ||
             alternativesArray.any { segment -> segment.any { isStartWordsCommand(it, languageCode) } }
         ) {
-            requestMicrophoneAndStart(currentSelectedTestFilter)
+            requestMicrophoneAndStart()
             return
         }
         if (alternativesArray.any { segment -> segment.any { isRepeatCommand(it, languageCode) } }) {
@@ -2745,7 +2665,6 @@ private fun VoicePracticeScreen(
     state: PracticeUiState,
     onHierarchyChanged: (List<HierarchyNode>) -> Unit,
     onStartPractice: (TestFilter?) -> Unit,
-    onSelectTestFilter: (TestFilter?) -> Unit,
     onResetPractice: () -> Unit,
     onImport: () -> Unit,
     onSavePhrases: (String) -> Unit,
@@ -3372,10 +3291,7 @@ private fun VoicePracticeScreen(
                             hierarchyIds = allAssetFiles(state.assetHierarchy)
                                 .filter { it.assetPath in selectedDictionaryPaths }
                                 .mapNotNull { it.id },
-                            onSelectFilter = {
-                                selectedTestFilter = it
-                                onSelectTestFilter(it)
-                            },
+                            onSelectFilter = { selectedTestFilter = it },
                             onLoadSessions = onLoadTestFilterSessions,
                         )
                         Button(
@@ -4613,8 +4529,7 @@ internal fun recognitionResultsForFinalCallback(
     finalAlternatives: List<String>,
     recognizedSegments: List<ArrayList<String>>,
 ): List<ArrayList<String>> {
-    val alternatives = finalAlternatives.filter { it.isNotBlank() }
-        .ifEmpty { partialAlternatives.filter { it.isNotBlank() } }
+    val alternatives = partialAlternatives.filter { it.isNotBlank() }.ifEmpty { finalAlternatives.filter { it.isNotBlank() } }
     return if (alternatives.isNotEmpty()) {
         listOf(ArrayList(alternatives))
     } else {
@@ -4760,7 +4675,7 @@ private fun VoiceCommandsScreen(languageFolders: List<HierarchyNode>) {
                 } else {
                     synonyms.forEach { synonym ->
                         Text(
-                            "QUESTIONS $synonym",
+                            synonym,
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .background(Paper, RoundedCornerShape(10.dp))
