@@ -1,0 +1,32 @@
+package com.voiceex.app
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import kotlin.math.PI
+import kotlin.math.sin
+
+class AcousticMatcherTest {
+    @Test
+    fun identicalAudioHasZeroDistance() {
+        val audio = PcmAudio(16_000, voicedSignal(intArrayOf(320, 620, 410)))
+
+        assertEquals(0.0, AcousticMatcher.distance(audio, audio), 0.000001)
+    }
+
+    @Test
+    fun differentPhoneticPatternsHaveGreaterDistance() {
+        val first = PcmAudio(16_000, voicedSignal(intArrayOf(320, 620, 410)))
+        val second = PcmAudio(16_000, voicedSignal(intArrayOf(620, 320, 410)))
+
+        assertTrue(AcousticMatcher.distance(first, second) > 0.05)
+    }
+
+    private fun voicedSignal(frequencies: IntArray): ShortArray {
+        val segmentSize = 16_000 / frequencies.size
+        return ShortArray(segmentSize * frequencies.size) { index ->
+            val frequency = frequencies[(index / segmentSize).coerceAtMost(frequencies.lastIndex)]
+            (sin(2.0 * PI * frequency * index / 16_000) * 12_000).toInt().toShort()
+        }
+    }
+}

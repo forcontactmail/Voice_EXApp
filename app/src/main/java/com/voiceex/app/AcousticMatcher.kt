@@ -1,0 +1,268 @@
+package com.voiceex.app
+
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.ln
+import kotlin.math.log10
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.sin
+import kotlin.math.sqrt
+
+internal data class PcmAudio(
+    val sampleRate: Int,
+    val samples: ShortArray,
+)
+
+internal object AcousticMatcher {
+    private const val TARGET_SAMPLE_RATE = 16_000
+    private const val FRAME_SIZE = 400
+    private const val FRAME_STEP = 160
+    private const val FFT_SIZE = 512
+    private const val MEL_FILTER_COUNT = 26
+    private const val CEPSTRAL_COUNT = 13
+
+    fun distance(first: PcmAudio, second: PcmAudio): Double {
+        val firstFeatures = features(resampleAndTrim(first))
+        val secondFeatures = features(resampleAndTrim(second))
+        require(firstFeatures.isNotEmpty() && secondFeatures.isNotEmpty()) {
+            "Audio must contain a voiced utterance."
+        }
+
+        val rows = firstFeatures.size
+        val columns = secondFeatures.size
+        val costs = Array(rows + 1) { DoubleArray(columns + 1) { Double.POSITIVE_INFINITY } }
+        costs[0][0] = 0.0
+        for (row in 1..rows) {
+            for (column in 1..columns) {
+                val local = frameDistance(firstFeatures[row - 1], secondFeatures[column - 1])
+                costs[row][column] = local + minOf(
+                    costs[row - 1][column],
+                    costs[row][column - 1],
+                    costs[row - 1][column - 1],
+                )
+            }
+        }
+        return (costs[rows][columns] / (rows + columns)).coerceAtLeast(0.0)
+    }
+
+    fun isMatch(distance: Double, tolerance: Int): Boolean {
+        require(tolerance in 0..10)
+        val maximumDistance = tolerance * 0.16
+        return distance <= maximumDistance
+    }
+
+    fun readWav(bytes: ByteArray): PcmAudio {
+        require(bytes.size >= 44 && ascii(bytes, 0, 4) == "RIFF" && ascii(bytes, 8, 4) == "WAVE") {
+            "Synthesized audio is not a valid WAV file."
+        }
+        var offset = 12
+        var channels = 0
+        var sampleRate = 0
+        var bitsPerSample = 0
+        var audioFormat = 0
+        var dataOffset = -1
+        var dataLength = 0
+        while (offset + 8 <= bytes.size) {
+            val chunkName = ascii(bytes, offset, 4)
+            val chunkLength = littleEndianInt(bytes, offset + 4)
+            val chunkStart = offset + 8
+            require(chunkLength >= 0 && chunkStart + chunkLength <= bytes.size) {
+                "Synthesized audio contains an invalid WAV chunk."
+            }
+            when (chunkName) {
+                "fmt " -> {
+                    require(chunkLength >= 16) { "Synthesized WAV format header is incomplete." }
+                    audioFormat = littleEndianShort(bytes, chunkStart)
+                    channels = littleEndianShort(bytes, chunkStart + 2)
+                    sampleRate = littleEndianInt(bytes, chunkStart + 4)
+                    bitsPerSample = littleEndianShort(bytes, chunkStart + 14)
+                }
+                "data" -> {
+                    dataOffset = chunkStart
+                    dataLength = chunkLength
+                }
+            }
+            offset = chunkStart + chunkLength + (chunkLength and 1)
+        }
+        require(audioFormat == 1 && channels in 1..2 && bitsPerSample == 16 && sampleRate > 0) {
+            "Only mono/stereo 16-bit PCM synthesized audio is supported."
+        }
+        require(dataOffset >= 0 && dataLength >= channels * 2) {
+            "Synthesized WAV file contains no audio samples."
+        }
+        val frameCount = dataLength / (channels * 2)
+        val samples = ShortArray(frameCount)
+        val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        for (frame in 0 until frameCount) {
+            var sum = 0
+            for (channel in 0 until channels) {
+                sum += buffer.getShort(dataOffset + (frame * channels + channel) * 2).toInt()
+            }
+            samples[frame] = (sum / channels).toShort()
+        }
+        return PcmAudio(sampleRate, samples)
+    }
+
+    private fun resampleAndTrim(audio: PcmAudio): DoubleArray {
+        require(audio.sampleRate > 0 && audio.samples.isNotEmpty())
+        val resampled = if (audio.sampleRate == TARGET_SAMPLE_RATE) {
+            DoubleArray(audio.samples.size) { audio.samples[it].toDouble() / Short.MAX_VALUE }
+        } else {
+            val outputSize = (audio.samples.size * TARGET_SAMPLE_RATE.toDouble() / audio.sampleRate)
+                .toInt()
+                .coerceAtLeast(1)
+            DoubleArray(outputSize) { outputIndex ->
+                val sourcePosition = outputIndex * audio.sampleRate.toDouble() / TARGET_SAMPLE_RATE
+                val left = sourcePosition.toInt().coerceIn(0, audio.samples.lastIndex)
+                val right = (left + 1).coerceAtMost(audio.samples.lastIndex)
+                val fraction = sourcePosition - left
+                ((audio.samples[left] * (1.0 - fraction) + audio.samples[right] * fraction) / Short.MAX_VALUE)
+            }
+        }
+        val peak = resampled.maxOf { kotlin.math.abs(it) }
+        require(peak > 0.002) { "No speech was detected in the audio." }
+        val threshold = peak * 0.035
+        var start = resampled.indexOfFirst { kotlin.math.abs(it) >= threshold }
+        var end = resampled.indexOfLast { kotlin.math.abs(it) >= threshold } + 1
+        if (start < 0 || end <= start) return resampled
+        val padding = TARGET_SAMPLE_RATE / 20
+        start = (start - padding).coerceAtLeast(0)
+        end = (end + padding).coerceAtMost(resampled.size)
+        return resampled.copyOfRange(start, end)
+    }
+
+    private fun features(samples: DoubleArray): List<DoubleArray> {
+        if (samples.size < FRAME_SIZE) return emptyList()
+        val filters = melFilters()
+        val frames = mutableListOf<DoubleArray>()
+        var offset = 0
+        while (offset + FRAME_SIZE <= samples.size) {
+            val real = DoubleArray(FFT_SIZE)
+            val imaginary = DoubleArray(FFT_SIZE)
+            for (index in 0 until FRAME_SIZE) {
+                val sample = samples[offset + index]
+                real[index] = sample * (0.54 - 0.46 * cos(2.0 * PI * index / (FRAME_SIZE - 1)))
+            }
+            fft(real, imaginary)
+            val power = DoubleArray(FFT_SIZE / 2 + 1) { bin ->
+                (real[bin] * real[bin] + imaginary[bin] * imaginary[bin]) / FFT_SIZE
+            }
+            val logMels = DoubleArray(MEL_FILTER_COUNT) { filterIndex ->
+                val filter = filters[filterIndex]
+                var sum = 0.0
+                for (bin in filter.indices) sum += power[bin] * filter[bin]
+                ln(max(sum, 1e-12))
+            }
+            frames += DoubleArray(CEPSTRAL_COUNT) { coefficient ->
+                var value = 0.0
+                for (filterIndex in logMels.indices) {
+                    value += logMels[filterIndex] *
+                        cos(PI * coefficient * (filterIndex + 0.5) / MEL_FILTER_COUNT)
+                }
+                value / MEL_FILTER_COUNT
+            }
+            offset += FRAME_STEP
+        }
+        normalizeFeatures(frames)
+        return frames
+    }
+
+    private fun normalizeFeatures(frames: List<DoubleArray>) {
+        for (coefficient in 1 until CEPSTRAL_COUNT) {
+            val mean = frames.sumOf { it[coefficient] } / frames.size
+            val variance = frames.sumOf { (it[coefficient] - mean).pow(2) } / frames.size
+            val scale = sqrt(variance).coerceAtLeast(1e-4)
+            frames.forEach { frame -> frame[coefficient] = (frame[coefficient] - mean) / scale }
+        }
+    }
+
+    private fun frameDistance(first: DoubleArray, second: DoubleArray): Double {
+        var sum = 0.0
+        for (index in 1 until CEPSTRAL_COUNT) {
+            sum += (first[index] - second[index]).pow(2)
+        }
+        return sqrt(sum / (CEPSTRAL_COUNT - 1))
+    }
+
+    private fun melFilters(): Array<DoubleArray> {
+        fun toMel(hertz: Double) = 2595.0 * log10(1.0 + hertz / 700.0)
+        fun toHertz(mel: Double) = 700.0 * (10.0.pow(mel / 2595.0) - 1.0)
+
+        val minimumMel = toMel(80.0)
+        val maximumMel = toMel(TARGET_SAMPLE_RATE / 2.0)
+        val points = DoubleArray(MEL_FILTER_COUNT + 2) { index ->
+            toHertz(minimumMel + (maximumMel - minimumMel) * index / (MEL_FILTER_COUNT + 1))
+        }
+        return Array(MEL_FILTER_COUNT) { filter ->
+            val left = points[filter]
+            val center = points[filter + 1]
+            val right = points[filter + 2]
+            DoubleArray(FFT_SIZE / 2 + 1) { bin ->
+                val hertz = bin * TARGET_SAMPLE_RATE.toDouble() / FFT_SIZE
+                when {
+                    hertz < left || hertz > right -> 0.0
+                    hertz <= center -> (hertz - left) / (center - left)
+                    else -> (right - hertz) / (right - center)
+                }
+            }
+        }
+    }
+
+    private fun fft(real: DoubleArray, imaginary: DoubleArray) {
+        val size = real.size
+        var reversed = 0
+        for (index in 1 until size) {
+            var bit = size shr 1
+            while (reversed and bit != 0) {
+                reversed = reversed xor bit
+                bit = bit shr 1
+            }
+            reversed = reversed xor bit
+            if (index < reversed) {
+                val realValue = real[index]
+                real[index] = real[reversed]
+                real[reversed] = realValue
+                val imaginaryValue = imaginary[index]
+                imaginary[index] = imaginary[reversed]
+                imaginary[reversed] = imaginaryValue
+            }
+        }
+        var length = 2
+        while (length <= size) {
+            val angle = -2.0 * PI / length
+            val stepReal = cos(angle)
+            val stepImaginary = sin(angle)
+            for (start in 0 until size step length) {
+                var twiddleReal = 1.0
+                var twiddleImaginary = 0.0
+                for (index in 0 until length / 2) {
+                    val even = start + index
+                    val odd = even + length / 2
+                    val oddReal = real[odd] * twiddleReal - imaginary[odd] * twiddleImaginary
+                    val oddImaginary = real[odd] * twiddleImaginary + imaginary[odd] * twiddleReal
+                    real[odd] = real[even] - oddReal
+                    imaginary[odd] = imaginary[even] - oddImaginary
+                    real[even] += oddReal
+                    imaginary[even] += oddImaginary
+                    val nextTwiddleReal = twiddleReal * stepReal - twiddleImaginary * stepImaginary
+                    twiddleImaginary = twiddleReal * stepImaginary + twiddleImaginary * stepReal
+                    twiddleReal = nextTwiddleReal
+                }
+            }
+            length = length shl 1
+        }
+    }
+
+    private fun ascii(bytes: ByteArray, offset: Int, length: Int): String =
+        String(bytes, offset, length, Charsets.US_ASCII)
+
+    private fun littleEndianShort(bytes: ByteArray, offset: Int): Int =
+        (bytes[offset].toInt() and 0xFF) or ((bytes[offset + 1].toInt() and 0xFF) shl 8)
+
+    private fun littleEndianInt(bytes: ByteArray, offset: Int): Int =
+        littleEndianShort(bytes, offset) or (littleEndianShort(bytes, offset + 2) shl 16)
+}

@@ -148,6 +148,11 @@ private val COMMON_RECOGNITION_LANGUAGES = COMMON_ENGLISH_RECOGNITION_LANGUAGES 
 
 private data class AnswerReveal(val recognized: String, val expected: String)
 
+private enum class MicrophonePermissionPurpose {
+    PRACTICE,
+    ACOUSTIC_TEST,
+}
+
 private data class PendingSpeech(
     val text: String,
     val language: String,
@@ -196,6 +201,10 @@ private data class PracticeUiState(
     val segmentedRecognitionEnabled: Boolean = false,
     val offlineRecognitionStatus: String = "Checking on-device recognition...",
     val voiceStatus: String = "Loading voices...",
+    val acousticAnswerMatchingEnabled: Boolean = false,
+    val acousticTolerance: Int = 5,
+    val acousticTestEnabled: Boolean = false,
+    val acousticTestStatus: String = "",
     val recognitionCompleteSilenceHalfSeconds: Int = DEFAULT_RECOGNITION_COMPLETE_SILENCE_HALF_SECONDS,
     val workOnMistakeRepetitions: Int = DEFAULT_MISTAKE_REPETITIONS,
     val workOnMistakeThreshold: Int = DEFAULT_MISTAKE_QUESTION_THRESHOLD,
@@ -239,6 +248,9 @@ class MainActivity : androidx.activity.ComponentActivity() {
     private var speechRecognizer: SpeechRecognizer? = null
     private var speechRecognizerIsOnDevice: Boolean? = null
     private var textToSpeech: TextToSpeech? = null
+    private var acousticVoiceMatcher: AcousticVoiceMatcher? = null
+    private var microphonePermissionPurpose = MicrophonePermissionPurpose.PRACTICE
+    private var pendingAcousticTestWords: Pair<String, String>? = null
     private var textToSpeechReady = false
     private var textToSpeechInitializationFailed = false
     private var pendingSpeech: PendingSpeech? = null
@@ -257,6 +269,9 @@ class MainActivity : androidx.activity.ComponentActivity() {
     private var isWorkingOnMistakes = false
     private var currentSelectedTestFilter: TestFilter? = null
 
+    private fun getAcousticVoiceMatcher(): AcousticVoiceMatcher =
+        acousticVoiceMatcher ?: AcousticVoiceMatcher(applicationContext).also { acousticVoiceMatcher = it }
+
     private val backupCreateLauncher =
         registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
             if (uri != null) createPracticeBackup(uri)
@@ -270,9 +285,29 @@ class MainActivity : androidx.activity.ComponentActivity() {
     private val microphonePermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission(),
     ) { granted ->
-        if (granted) beginPrompt()
-        else updateState {
-            copy(recognitionStatus = "Allow microphone access in Android settings to speak your translation.")
+        when (microphonePermissionPurpose) {
+            MicrophonePermissionPurpose.ACOUSTIC_TEST -> {
+                microphonePermissionPurpose = MicrophonePermissionPurpose.PRACTICE
+                if (granted && uiState.acousticTestEnabled) {
+                    pendingAcousticTestWords?.let { runAcousticTest(it.first, it.second) }
+                } else if (!granted && uiState.acousticTestEnabled) {
+                    updateState {
+                        copy(
+                            acousticTestEnabled = false,
+                            acousticTestStatus = "Allow microphone access in Android settings to run the sound comparison test.",
+                        )
+                    }
+                }
+            }
+            MicrophonePermissionPurpose.PRACTICE -> if (granted) {
+                beginPrompt()
+            } else {
+                updateState {
+                    copy(
+                        recognitionStatus = "Allow microphone access in Android settings to speak your translation.",
+                    )
+                }
+            }
         }
     }
 
@@ -323,6 +358,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
             loadSavedReportDictionaries()
             loadSavedSegmentedRecognition()
             loadSavedRecognitionCompleteSilence()
+            loadSavedAcousticSettings()
         }
         logStartupPhase("recognition_mode", " offline=${uiState.offlineRecognitionEnabled}")
         val setContentStartedAtMs = android.os.SystemClock.elapsedRealtime()
@@ -369,6 +405,9 @@ class MainActivity : androidx.activity.ComponentActivity() {
                             onOfflineRecognitionChange = ::saveOfflineRecognition,
                             onSegmentedRecognitionChange = ::saveSegmentedRecognition,
                             onRecognitionSilenceChange = ::saveRecognitionCompleteSilence,
+                            onAcousticModeChange = ::saveAcousticMode,
+                            onAcousticToleranceChange = ::saveAcousticTolerance,
+                            onAcousticTestChange = ::setAcousticTest,
                             onMistakeRepetitionsChange = ::saveMistakeRepetitions,
                             onMistakeThresholdChange = ::saveMistakeThreshold,
                             onOpenHistory = ::loadHistory,
@@ -647,6 +686,104 @@ class MainActivity : androidx.activity.ComponentActivity() {
         ).coerceIn(0, MAX_RECOGNITION_COMPLETE_SILENCE_HALF_SECONDS)
         preferences.edit().remove(LEGACY_RECOGNITION_SILENCE_KEY).apply()
         uiState = uiState.copy(recognitionCompleteSilenceHalfSeconds = savedHalfSeconds)
+    }
+
+    private fun loadSavedAcousticSettings() {
+        val preferences = getPreferences(MODE_PRIVATE)
+        uiState = uiState.copy(
+            acousticAnswerMatchingEnabled = preferences.getBoolean(ACOUSTIC_MODE_KEY, false),
+            acousticTolerance = preferences.getInt(ACOUSTIC_TOLERANCE_KEY, 5).coerceIn(0, 10),
+        )
+    }
+
+    private fun saveAcousticMode(enabled: Boolean) {
+        getPreferences(MODE_PRIVATE).edit().putBoolean(ACOUSTIC_MODE_KEY, enabled).apply()
+        updateState { copy(acousticAnswerMatchingEnabled = enabled) }
+        if (uiState.isActive) {
+            cancelRecognition()
+            acousticVoiceMatcher?.cancel()
+            startListening(uiState.currentAnswerRecognitionLanguage)
+        }
+    }
+
+    private fun saveAcousticTolerance(tolerance: Int) {
+        val bounded = tolerance.coerceIn(0, 10)
+        getPreferences(MODE_PRIVATE).edit().putInt(ACOUSTIC_TOLERANCE_KEY, bounded).apply()
+        updateState { copy(acousticTolerance = bounded) }
+    }
+
+    private fun setAcousticTest(enabled: Boolean, referenceWord: String, comparisonWord: String) {
+        if (!enabled) {
+            acousticVoiceMatcher?.cancel()
+            pendingAcousticTestWords = null
+            updateState { copy(acousticTestEnabled = false, acousticTestStatus = "") }
+            return
+        }
+        if (uiState.isActive) {
+            updateState {
+                copy(
+                    acousticTestEnabled = false,
+                    acousticTestStatus = "Pause practice before running the sound comparison test.",
+                )
+            }
+            return
+        }
+        if (referenceWord.isBlank() || comparisonWord.isBlank()) {
+            updateState {
+                copy(
+                    acousticTestEnabled = false,
+                    acousticTestStatus = "Enter both words before starting the sound comparison test.",
+                )
+            }
+            return
+        }
+        updateState { copy(acousticTestEnabled = true) }
+        pendingAcousticTestWords = referenceWord.trim() to comparisonWord.trim()
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            microphonePermissionPurpose = MicrophonePermissionPurpose.ACOUSTIC_TEST
+            microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        runAcousticTest(referenceWord.trim(), comparisonWord.trim())
+    }
+
+    private fun runAcousticTest(referenceWord: String, comparisonWord: String) {
+        val language = uiState.currentAnswerRecognitionLanguage
+        val voiceCode = Locale.forLanguageTag(language).language.uppercase(Locale.US)
+        val selectedVoice = uiState.selectedVoicesByLanguage[voiceCode]
+            ?: if (voiceCode == "RU") uiState.selectedRussianVoice else uiState.selectedEnglishVoice
+        updateState { copy(acousticTestStatus = "Preparing both sound references...") }
+        getAcousticVoiceMatcher().compare(
+            listOf(referenceWord, comparisonWord),
+            language,
+            selectedVoice,
+            onReadyToRecord = {
+                updateState {
+                    copy(acousticTestStatus = "Speak “$referenceWord” now. The microphone listens for up to 8 seconds.")
+                }
+            },
+        ) { result ->
+            result.onSuccess { comparison ->
+                val targetDistance = comparison.distances[0]
+                val secondDistance = comparison.distances[1]
+                val matched = AcousticMatcher.isMatch(targetDistance, uiState.acousticTolerance)
+                updateState {
+                    copy(
+                        acousticTestEnabled = false,
+                        acousticTestStatus = "${if (matched) "Recognized acoustically." else "Not recognized acoustically."} " +
+                            "Difference from “$referenceWord”: ${"%.2f".format(Locale.US, targetDistance)}; " +
+                            "from “$comparisonWord”: ${"%.2f".format(Locale.US, secondDistance)}.",
+                    )
+                }
+            }.onFailure { error ->
+                updateState {
+                    copy(
+                        acousticTestEnabled = false,
+                        acousticTestStatus = "Sound comparison failed: ${error.message ?: "audio error"}.",
+                    )
+                }
+            }
+        }
     }
 
     private fun saveRecognitionCompleteSilence(halfSeconds: Int) {
@@ -1372,6 +1509,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
             currentSessionQuestionId = null
             beginPrompt()
         } else {
+            microphonePermissionPurpose = MicrophonePermissionPurpose.PRACTICE
             microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
         }
     }
@@ -1408,6 +1546,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
     private fun resumePractice() {
         if (!uiState.isPaused) return
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            microphonePermissionPurpose = MicrophonePermissionPurpose.PRACTICE
             microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
             return
         }
@@ -1689,6 +1828,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
 
     private fun startListening(language: String) {
         if (!uiState.isActive) return
+        if (uiState.acousticAnswerMatchingEnabled) {
+            startAcousticAnswerComparison(language)
+            return
+        }
         offlineRecognitionBlockReason(language)?.let { reason ->
             updateState { copy(recognitionStatus = reason) }
             return
@@ -1729,6 +1872,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 )
             }
         }
+
         try {
             val attemptId = ++recognitionAttemptId
             activeRecognitionAttemptId = attemptId
@@ -1754,6 +1898,49 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     isPaused = true,
                     recognitionStatus = "Could not start speech recognition: ${error.message ?: "service error"}.",
                 )
+            }
+        }
+    }
+
+    private fun startAcousticAnswerComparison(language: String) {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
+            updateState { copy(recognitionStatus = "Microphone permission is not granted.") }
+            return
+        }
+        val phrase = uiState.currentQuestion ?: return
+        val voiceCode = Locale.forLanguageTag(language).language.uppercase(Locale.US)
+        val selectedVoice = uiState.selectedVoicesByLanguage[voiceCode]
+            ?: if (voiceCode == "RU") uiState.selectedRussianVoice else uiState.selectedEnglishVoice
+        val attemptId = ++recognitionAttemptId
+        activeRecognitionAttemptId = attemptId
+        updateState { copy(recognitionStatus = "Preparing sound references...") }
+        getAcousticVoiceMatcher().compare(
+            phrase.acceptedTranslations,
+            language,
+            selectedVoice,
+            onReadyToRecord = {
+                updateState { copy(recognitionStatus = "Speak the translation to compare its sound...") }
+            },
+        ) { result ->
+            if (!uiState.isActive || activeRecognitionAttemptId != attemptId) return@compare
+            activeRecognitionAttemptId = null
+            result.onSuccess { comparison ->
+                val bestDistance = comparison.distances.minOrNull() ?: Double.POSITIVE_INFINITY
+                val matched = AcousticMatcher.isMatch(bestDistance, uiState.acousticTolerance)
+                checkAnswer(
+                    alternativesArray = emptyList(),
+                    acousticMatch = matched,
+                    acousticDistance = bestDistance,
+                )
+            }.onFailure { error ->
+                updateState {
+                    copy(
+                        isActive = false,
+                        isPaused = true,
+                        recognitionStatus = "Sound comparison failed: ${error.message ?: "audio error"}. Resume practice to try again.",
+                    )
+                }
+                stopPracticeService()
             }
         }
     }
@@ -2212,11 +2399,16 @@ class MainActivity : androidx.activity.ComponentActivity() {
         }
     }
 
-    private fun checkAnswer(alternativesArray: List<ArrayList<String>>) {
+    private fun checkAnswer(
+        alternativesArray: List<ArrayList<String>>,
+        acousticMatch: Boolean? = null,
+        acousticDistance: Double? = null,
+    ) {
         val phrase = uiState.currentQuestion ?: return
         val recognizedError = StringBuilder("")
 
-        if (matchesPhrase(phrase, alternativesArray, recognizedError)) {
+        val answerMatches = acousticMatch ?: matchesPhrase(phrase, alternativesArray, recognizedError)
+        if (answerMatches) {
             phrase.questionId?.let { questionId ->
                 currentSessionId?.let { sessionId ->
                     currentSessionQuestionId = recordHistoryChange {
@@ -2271,14 +2463,28 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     }
                 }
             }
-            val recognized = formatRecognizedAnswer(recognizedError.toString())
+            val recognized = if (acousticMatch != null) {
+                "Sound difference: ${"%.2f".format(Locale.US, acousticDistance ?: 0.0)}"
+            } else {
+                formatRecognizedAnswer(recognizedError.toString())
+            }
             updateState {
                 copy(
                     reveal = AnswerReveal(recognized, phrase.acceptedTranslations.joinToString(" / ")),
-                    feedback = "Incorrect. Listen to the recognized answer and the correct translation, then try again.",
+                    feedback = if (acousticMatch != null) {
+                        "Incorrect sound match. Difference: ${"%.2f".format(Locale.US, acousticDistance ?: 0.0)}."
+                    } else {
+                        "Incorrect. Listen to the recognized answer and the correct translation, then try again."
+                    },
                     recognitionStatus = "",
                     firstTryRating = firstTryRating.recordAnswer(currentIndex, isCorrect = false),
                 )
+            }
+            if (acousticMatch != null) {
+                speakStudyLanguage("Incorrect.") {
+                    startListening(uiState.currentAnswerRecognitionLanguage)
+                }
+                return
             }
             val answerLocale = uiState.currentAnswerRecognitionLanguage
             speak(recognized, answerLocale) {
@@ -2363,6 +2569,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
     }
 
     private fun cancelRecognition() {
+        acousticVoiceMatcher?.cancel()
         finishRecognitionSupportCheck()
         val hadActiveAttempt = activeRecognitionAttemptId != null
         recognitionAttemptId++
@@ -2706,6 +2913,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
     override fun onDestroy() {
         finishHistorySession()
         cancelRecognition()
+        acousticVoiceMatcher?.close()
         cancelSpeech()
         stopPracticeService()
         speechRecognizer?.destroy()
@@ -2733,6 +2941,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
         private const val SEGMENTED_RECOGNITION_KEY = "voicePractice.segmentedRecognition"
         private const val RECOGNITION_COMPLETE_SILENCE_KEY = "voicePractice.recognitionCompleteSilenceHalfSeconds"
         private const val LEGACY_RECOGNITION_SILENCE_KEY = "voicePractice.answerCheckDelayHalfSeconds"
+        private const val ACOUSTIC_MODE_KEY = "voicePractice.acousticAnswerMatching"
+        private const val ACOUSTIC_TOLERANCE_KEY = "voicePractice.acousticTolerance"
         private const val WORK_ON_MISTAKES_REPETITIONS_KEY = "voicePractice.workOnMistakesRepetitions"
         private const val WORK_ON_MISTAKES_THRESHOLD_KEY = "voicePractice.workOnMistakesThreshold"
         private const val SELECTED_ASSET_PATHS_KEY = "voicePractice.selectedAssetPaths"
@@ -2758,6 +2968,9 @@ private fun VoicePracticeScreen(
     onOfflineRecognitionChange: (Boolean) -> Unit,
     onSegmentedRecognitionChange: (Boolean) -> Unit,
     onRecognitionSilenceChange: (Int) -> Unit,
+    onAcousticModeChange: (Boolean) -> Unit,
+    onAcousticToleranceChange: (Int) -> Unit,
+    onAcousticTestChange: (Boolean, String, String) -> Unit,
     onMistakeRepetitionsChange: (Int) -> Unit,
     onMistakeThresholdChange: (Int) -> Unit,
     onOpenHistory: () -> Unit,
@@ -2784,6 +2997,8 @@ private fun VoicePracticeScreen(
     var reportsOpen by remember { mutableStateOf(false) }
     var selectedWordReport by remember { mutableStateOf<WordCefrReport?>(null) }
     var restoreConfirmationOpen by remember { mutableStateOf(false) }
+    var acousticReferenceWord by remember { mutableStateOf("") }
+    var acousticComparisonWord by remember { mutableStateOf("") }
     val selectedDictionaryPaths = selectedAssetPaths(state.assetHierarchy).sorted()
     val filterStorageKey = remember(selectedDictionaryPaths) {
         "voicePractice.savedTestFilters.${selectedDictionaryPaths.joinToString("|")}"
@@ -3052,6 +3267,99 @@ private fun VoicePracticeScreen(
                         fontSize = 11.sp,
                         lineHeight = 16.sp,
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Acoustic answer matching", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Compare microphone audio with a silent TTS-generated sound reference instead of using speech-to-text.",
+                                color = Muted,
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp,
+                            )
+                        }
+                        Switch(
+                            checked = state.acousticAnswerMatchingEnabled,
+                            onCheckedChange = onAcousticModeChange,
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text("Allowed sound difference", color = Ink, fontSize = 13.sp)
+                        Text(state.acousticTolerance.toString(), color = GreenDark, fontSize = 13.sp)
+                    }
+                    Slider(
+                        value = state.acousticTolerance.toFloat(),
+                        onValueChange = { onAcousticToleranceChange(it.roundToInt()) },
+                        valueRange = 0f..10f,
+                        steps = 9,
+                    )
+                    Text(
+                        "0 requires an exact sound match; 10 allows the greatest difference.",
+                        color = Muted,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedTextField(
+                            value = acousticReferenceWord,
+                            onValueChange = { acousticReferenceWord = it },
+                            modifier = Modifier.weight(1f),
+                            label = { Text("Reference word") },
+                            singleLine = true,
+                        )
+                        OutlinedTextField(
+                            value = acousticComparisonWord,
+                            onValueChange = { acousticComparisonWord = it },
+                            modifier = Modifier.weight(1f),
+                            label = { Text("Comparison word") },
+                            singleLine = true,
+                        )
+                    }
+                    Text(
+                        "Words that are homophones (for example, cite/site) sound alike and cannot be distinguished by audio alone.",
+                        color = Muted,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text("Test acoustic recognition", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text(
+                                "Say the reference word once; compare the recording with both sound references.",
+                                color = Muted,
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp,
+                            )
+                        }
+                        Switch(
+                            checked = state.acousticTestEnabled,
+                            onCheckedChange = {
+                                onAcousticTestChange(it, acousticReferenceWord, acousticComparisonWord)
+                            },
+                        )
+                    }
+                    if (state.acousticTestStatus.isNotBlank()) {
+                        Text(
+                            state.acousticTestStatus,
+                            color = if (state.acousticTestStatus.startsWith("Recognized acoustically")) GreenDark else Muted,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                        )
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
