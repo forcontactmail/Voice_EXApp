@@ -39,6 +39,8 @@ class AcousticMatcherTest {
         assertTrue(AcousticMatcher.isMatch(0.93, 10))
         assertFalse(AcousticMatcher.isMatch(0.93, 9))
         assertFalse(AcousticMatcher.isMatch(1.02, 10))
+        assertFalse(AcousticMatcher.isMatch(0.08, 0))
+        assertTrue(AcousticMatcher.isMatch(0.08, 1))
         assertTrue(AcousticMatcher.isMatch(0.0, 0))
         assertFalse(AcousticMatcher.isMatch(0.01, 0))
     }

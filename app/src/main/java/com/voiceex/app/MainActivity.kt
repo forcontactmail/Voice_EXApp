@@ -61,6 +61,7 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.ui.window.Dialog
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -411,9 +412,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
                             onSegmentedRecognitionChange = ::saveSegmentedRecognition,
                             onRecognitionSilenceChange = ::saveRecognitionCompleteSilence,
                             onAcousticModeChange = ::saveAcousticMode,
-                            onAcousticCalibrationChange = ::saveAcousticCalibration,
+                            onAcousticTestModeChange = ::selectAcousticTestMode,
+                            onCompareTtsWords = ::runTtsPairComparison,
                             onAcousticToleranceChange = ::saveAcousticTolerance,
-                            onAcousticTestChange = ::setAcousticTest,
+                            onRunMicrophoneAcousticTest = ::runMicrophoneAcousticTest,
                             onMistakeRepetitionsChange = ::saveMistakeRepetitions,
                             onMistakeThresholdChange = ::saveMistakeThreshold,
                             onOpenHistory = ::loadHistory,
@@ -716,24 +718,22 @@ class MainActivity : androidx.activity.ComponentActivity() {
         }
     }
 
-    private fun saveAcousticCalibration(enabled: Boolean, referenceWord: String, comparisonWord: String) {
-        if (!enabled) {
-            acousticVoiceMatcher?.cancel()
-            pendingAcousticTestWords = null
-            updateState {
-                copy(
-                    acousticCalibrationEnabled = false,
-                    acousticTestEnabled = false,
-                    acousticTestStatus = "",
-                )
-            }
-            return
+    private fun selectAcousticTestMode(useTtsPair: Boolean) {
+        acousticVoiceMatcher?.cancel()
+        pendingAcousticTestWords = null
+        updateState {
+            copy(
+                acousticCalibrationEnabled = useTtsPair,
+                acousticTestEnabled = false,
+                acousticTestStatus = "",
+            )
         }
+    }
+
+    private fun runTtsPairComparison(referenceWord: String, comparisonWord: String) {
         if (uiState.isActive) {
             updateState {
                 copy(
-                    acousticCalibrationEnabled = false,
-                    acousticTestEnabled = false,
                     acousticTestStatus = "Pause practice before running voice calibration.",
                 )
             }
@@ -742,8 +742,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
         if (referenceWord.isBlank() || comparisonWord.isBlank()) {
             updateState {
                 copy(
-                    acousticCalibrationEnabled = false,
-                    acousticTestEnabled = false,
                     acousticTestStatus = "Enter both words before starting voice calibration.",
                 )
             }
@@ -767,13 +765,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
         updateState { copy(acousticTolerance = bounded) }
     }
 
-    private fun setAcousticTest(enabled: Boolean, referenceWord: String) {
-        if (!enabled) {
-            acousticVoiceMatcher?.cancel()
-            pendingAcousticTestWords = null
-            updateState { copy(acousticTestEnabled = false, acousticTestStatus = "") }
-            return
-        }
+    private fun runMicrophoneAcousticTest(referenceWord: String) {
         if (uiState.isActive) {
             updateState {
                 copy(
@@ -3046,9 +3038,10 @@ private fun VoicePracticeScreen(
     onSegmentedRecognitionChange: (Boolean) -> Unit,
     onRecognitionSilenceChange: (Int) -> Unit,
     onAcousticModeChange: (Boolean) -> Unit,
-    onAcousticCalibrationChange: (Boolean, String, String) -> Unit,
+    onAcousticTestModeChange: (Boolean) -> Unit,
+    onCompareTtsWords: (String, String) -> Unit,
     onAcousticToleranceChange: (Int) -> Unit,
-    onAcousticTestChange: (Boolean, String) -> Unit,
+    onRunMicrophoneAcousticTest: (String) -> Unit,
     onMistakeRepetitionsChange: (Int) -> Unit,
     onMistakeThresholdChange: (Int) -> Unit,
     onOpenHistory: () -> Unit,
@@ -3379,37 +3372,45 @@ private fun VoicePracticeScreen(
                         valueRange = 0f..10f,
                         steps = 9,
                     )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text("0 = exact match", color = Muted, fontSize = 10.sp)
+                        Text("10 = most tolerance", color = Muted, fontSize = 10.sp)
+                    }
                     Text(
                         "The slider is the maximum accepted sound-error score (0 is exact; higher values allow more difference).",
                         color = Muted,
                         fontSize = 11.sp,
                         lineHeight = 16.sp,
                     )
+                    Text("Acoustic comparison test", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                     Row(
                         modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text("Compare two TTS pronunciations", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                            Text(
-                                "On: synthesize both words and compare their audio. Off: compare a microphone recording with the first TTS word.",
-                                color = Muted,
-                                fontSize = 11.sp,
-                                lineHeight = 16.sp,
-                            )
-                        }
-                        Switch(
-                            checked = state.acousticCalibrationEnabled,
-                            onCheckedChange = {
-                                onAcousticCalibrationChange(
-                                    it,
-                                    acousticReferenceWord,
-                                    acousticComparisonWord,
-                                )
-                            },
+                        FilterChip(
+                            selected = state.acousticCalibrationEnabled,
+                            onClick = { onAcousticTestModeChange(true) },
+                            label = { Text("Two TTS words") },
+                        )
+                        FilterChip(
+                            selected = !state.acousticCalibrationEnabled,
+                            onClick = { onAcousticTestModeChange(false) },
+                            label = { Text("Mic vs TTS") },
                         )
                     }
+                    Text(
+                        if (state.acousticCalibrationEnabled) {
+                            "Both entered words are synthesized silently and compared."
+                        } else {
+                            "Say the left word; compare its recording with the left word synthesized by TTS."
+                        },
+                        color = Muted,
+                        fontSize = 11.sp,
+                        lineHeight = 16.sp,
+                    )
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -3421,7 +3422,7 @@ private fun VoicePracticeScreen(
                             label = { Text("Reference word") },
                             singleLine = true,
                         )
-                        if (!state.acousticTestEnabled || state.acousticCalibrationEnabled) {
+                        if (state.acousticCalibrationEnabled) {
                             OutlinedTextField(
                                 value = acousticComparisonWord,
                                 onValueChange = { acousticComparisonWord = it },
@@ -3432,8 +3433,7 @@ private fun VoicePracticeScreen(
                                 keyboardActions = KeyboardActions(
                                     onDone = {
                                         focusManager.clearFocus()
-                                        onAcousticCalibrationChange(
-                                            true,
+                                        onCompareTtsWords(
                                             acousticReferenceWord,
                                             acousticComparisonWord,
                                         )
@@ -3448,28 +3448,20 @@ private fun VoicePracticeScreen(
                         fontSize = 11.sp,
                         lineHeight = 16.sp,
                     )
-                    if (!state.acousticCalibrationEnabled) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
-                        ) {
-                            Column(modifier = Modifier.weight(1f)) {
-                                Text("Test acoustic recognition", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                                Text(
-                                    "Say the reference word once; compare the microphone recording with the first TTS reference.",
-                                    color = Muted,
-                                    fontSize = 11.sp,
-                                    lineHeight = 16.sp,
-                                )
+                    Button(
+                        onClick = {
+                            if (state.acousticCalibrationEnabled) {
+                                onCompareTtsWords(acousticReferenceWord, acousticComparisonWord)
+                            } else {
+                                onRunMicrophoneAcousticTest(acousticReferenceWord)
                             }
-                            Switch(
-                                checked = state.acousticTestEnabled,
-                                onCheckedChange = {
-                                    onAcousticTestChange(it, acousticReferenceWord)
-                                },
-                            )
-                        }
+                        },
+                        enabled = !state.isActive && !state.acousticTestEnabled &&
+                            acousticReferenceWord.isNotBlank() &&
+                            (!state.acousticCalibrationEnabled || acousticComparisonWord.isNotBlank()),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text(if (state.acousticCalibrationEnabled) "Compare TTS words" else "Record and compare")
                     }
                     if (state.acousticTestStatus.isNotBlank()) {
                         Text(
