@@ -3,12 +3,15 @@ package com.voiceex.app
 import android.Manifest
 import android.content.Context
 import android.content.pm.PackageManager
+import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioRecord
+import android.media.AudioTrack
 import android.media.MediaRecorder
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.core.content.ContextCompat
@@ -19,6 +22,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.sqrt
 
 internal class AcousticVoiceMatcher(context: Context) {
@@ -27,18 +31,28 @@ internal class AcousticVoiceMatcher(context: Context) {
     private val executor = Executors.newSingleThreadExecutor()
     private val initialized = CountDownLatch(1)
     private val busy = AtomicBoolean(false)
+    private val playbackExecutor = Executors.newSingleThreadExecutor()
+    private val playbackAttemptId = AtomicLong()
     @Volatile private var closed = false
     @Volatile private var cancelled = false
     @Volatile private var recorder: AudioRecord? = null
+    @Volatile private var playbackTrack: AudioTrack? = null
     @Volatile private var initializationStatus = TextToSpeech.ERROR
     private val textToSpeech = TextToSpeech(appContext) { status ->
         initializationStatus = status
         initialized.countDown()
     }
 
-    data class Result(
-        val distances: List<Double>,
+    data class AudioComparison(
+        val referenceAudio: PcmAudio,
+        val comparisonAudio: PcmAudio,
+        val distance: Double,
     )
+
+    data class Result(val comparisons: List<AudioComparison>) {
+        val distances: List<Double>
+            get() = comparisons.map(AudioComparison::distance)
+    }
 
     init {
         textToSpeech.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
@@ -83,6 +97,129 @@ internal class AcousticVoiceMatcher(context: Context) {
         enqueueComparison(referenceTexts, language, voiceName, false, null, onComplete)
     }
 
+    fun synthesizeReference(
+        text: String,
+        language: String,
+        voiceName: String?,
+        onComplete: (kotlin.Result<PcmAudio>) -> Unit,
+    ) {
+        if (closed || !busy.compareAndSet(false, true)) {
+            mainHandler.post {
+                onComplete(kotlin.Result.failure(IllegalStateException("Audio comparison is already running.")))
+            }
+            return
+        }
+        cancelled = false
+        executor.execute {
+            var file: File? = null
+            try {
+                configureVoice(language, voiceName)
+                check(!closed && !cancelled) { "Audio comparison was cancelled." }
+                file = File.createTempFile("voiceex-audio-preview-", ".wav", appContext.cacheDir)
+                synthesize(text, file)
+                val audio = AcousticMatcher.readWav(file.readBytes())
+                mainHandler.post { onComplete(kotlin.Result.success(audio)) }
+            } catch (error: Exception) {
+                if (!closed && !cancelled) {
+                    mainHandler.post { onComplete(kotlin.Result.failure(error)) }
+                }
+            } finally {
+                file?.delete()
+                busy.set(false)
+            }
+        }
+    }
+
+    fun compareSamples(
+        referenceAudio: PcmAudio,
+        comparisonAudio: PcmAudio,
+        onComplete: (kotlin.Result<Result>) -> Unit,
+    ) {
+        enqueueAudioOperation(onComplete) {
+            resultFor(listOf(referenceAudio to comparisonAudio))
+        }
+    }
+
+    fun compareWithMicrophone(
+        referenceAudio: PcmAudio,
+        onReadyToRecord: (() -> Unit)? = null,
+        onComplete: (kotlin.Result<Result>) -> Unit,
+    ) {
+        enqueueAudioOperation(onComplete) {
+            val ready = CountDownLatch(1)
+            mainHandler.post {
+                try {
+                    if (!closed && !cancelled) onReadyToRecord?.invoke()
+                } finally {
+                    ready.countDown()
+                }
+            }
+            check(ready.await(3, TimeUnit.SECONDS)) { "Could not start microphone recording." }
+            val recorded = recordUtterance()
+            resultFor(listOf(referenceAudio to recorded))
+        }
+    }
+
+    fun playAudio(audio: PcmAudio, onComplete: (kotlin.Result<Unit>) -> Unit) {
+        if (closed) {
+            mainHandler.post {
+                onComplete(kotlin.Result.failure(IllegalStateException("Audio comparison is closed.")))
+            }
+            return
+        }
+        val attemptId = playbackAttemptId.incrementAndGet()
+        playbackTrack?.let { track -> runCatching { track.stop() } }
+        playbackExecutor.execute {
+            var track: AudioTrack? = null
+            try {
+                check(!closed && playbackAttemptId.get() == attemptId) { "Audio playback was cancelled." }
+                val format = AudioFormat.Builder()
+                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                    .setSampleRate(audio.sampleRate)
+                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                    .build()
+                val attributes = AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_MEDIA)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+                val minBufferSize = AudioTrack.getMinBufferSize(
+                    audio.sampleRate,
+                    AudioFormat.CHANNEL_OUT_MONO,
+                    AudioFormat.ENCODING_PCM_16BIT,
+                )
+                check(minBufferSize > 0) { "This device cannot play ${audio.sampleRate} Hz audio." }
+                track = AudioTrack.Builder()
+                    .setAudioAttributes(attributes)
+                    .setAudioFormat(format)
+                    .setBufferSizeInBytes(maxOf(audio.samples.size * 2, minBufferSize))
+                    .setTransferMode(AudioTrack.MODE_STATIC)
+                    .build()
+                check(track.state == AudioTrack.STATE_INITIALIZED) { "Could not initialize audio playback." }
+                playbackTrack = track
+                val written = track.write(audio.samples, 0, audio.samples.size, AudioTrack.WRITE_BLOCKING)
+                check(written == audio.samples.size) { "Could not load the saved audio for playback." }
+                track.play()
+                val deadline = SystemClock.elapsedRealtime() + audio.samples.size * 1_000L / audio.sampleRate + 3_000L
+                while (playbackAttemptId.get() == attemptId &&
+                    track.playbackHeadPosition < audio.samples.size &&
+                    SystemClock.elapsedRealtime() < deadline
+                ) {
+                    Thread.sleep(20)
+                }
+                check(playbackAttemptId.get() == attemptId) { "Audio playback was cancelled." }
+                check(track.playbackHeadPosition >= audio.samples.size) { "Audio playback timed out." }
+                mainHandler.post { onComplete(kotlin.Result.success(Unit)) }
+            } catch (error: Exception) {
+                if (!closed && playbackAttemptId.get() == attemptId) {
+                    mainHandler.post { onComplete(kotlin.Result.failure(error)) }
+                }
+            } finally {
+                if (playbackTrack === track) playbackTrack = null
+                track?.release()
+            }
+        }
+    }
+
     private fun enqueueComparison(
         referenceTexts: List<String>,
         language: String,
@@ -102,20 +239,7 @@ internal class AcousticVoiceMatcher(context: Context) {
         executor.execute {
             val files = mutableListOf<File>()
             try {
-                check(initialized.await(10, TimeUnit.SECONDS)) { "Text-to-speech did not initialize in time." }
-                check(initializationStatus == TextToSpeech.SUCCESS) { "Text-to-speech is not available." }
-                check(!closed && !cancelled) { "Audio comparison was cancelled." }
-
-                val locale = Locale.forLanguageTag(language)
-                val availableVoice = textToSpeech.voices.orEmpty().firstOrNull { it.name == voiceName }
-                if (availableVoice != null) {
-                    textToSpeech.voice = availableVoice
-                } else {
-                    val languageResult = textToSpeech.setLanguage(locale)
-                    check(languageResult != TextToSpeech.LANG_MISSING_DATA &&
-                        languageResult != TextToSpeech.LANG_NOT_SUPPORTED
-                    ) { "No text-to-speech voice is available for $language." }
-                }
+                configureVoice(language, voiceName)
 
                 val spokenAudio = if (recordFromMicrophone) {
                     val ready = CountDownLatch(1)
@@ -138,13 +262,13 @@ internal class AcousticVoiceMatcher(context: Context) {
                     synthesize(text, file)
                     AcousticMatcher.readWav(file.readBytes())
                 }
-                val distances = if (recordFromMicrophone) {
+                val audioPairs = if (recordFromMicrophone) {
                     val recorded = requireNotNull(spokenAudio)
-                    referenceAudio.map { AcousticMatcher.distance(it, recorded) }
+                    referenceAudio.map { it to recorded }
                 } else {
-                    listOf(AcousticMatcher.distance(referenceAudio[0], referenceAudio[1]))
+                    listOf(referenceAudio[0] to referenceAudio[1])
                 }
-                mainHandler.post { onComplete(kotlin.Result.success(Result(distances))) }
+                mainHandler.post { onComplete(kotlin.Result.success(resultFor(audioPairs))) }
             } catch (error: Exception) {
                 if (!closed && !cancelled) {
                     mainHandler.post { onComplete(kotlin.Result.failure(error)) }
@@ -163,6 +287,8 @@ internal class AcousticVoiceMatcher(context: Context) {
     fun cancel() {
         cancelled = true
         textToSpeech.stop()
+        playbackAttemptId.incrementAndGet()
+        playbackTrack?.let { track -> runCatching { track.stop() } }
         recorder?.let { audioRecord ->
             runCatching { audioRecord.stop() }
         }
@@ -171,9 +297,67 @@ internal class AcousticVoiceMatcher(context: Context) {
     fun close() {
         cancel()
         executor.shutdownNow()
+        playbackExecutor.shutdownNow()
         textToSpeech.stop()
         textToSpeech.shutdown()
     }
+
+    private fun configureVoice(language: String, voiceName: String?) {
+        check(initialized.await(10, TimeUnit.SECONDS)) { "Text-to-speech did not initialize in time." }
+        check(initializationStatus == TextToSpeech.SUCCESS) { "Text-to-speech is not available." }
+        check(!closed && !cancelled) { "Audio comparison was cancelled." }
+        val locale = Locale.forLanguageTag(language)
+        val availableVoice = textToSpeech.voices.orEmpty().firstOrNull { it.name == voiceName }
+        if (availableVoice != null) {
+            textToSpeech.voice = availableVoice
+        } else {
+            val languageResult = textToSpeech.setLanguage(locale)
+            check(languageResult != TextToSpeech.LANG_MISSING_DATA &&
+                languageResult != TextToSpeech.LANG_NOT_SUPPORTED
+            ) { "No text-to-speech voice is available for $language." }
+        }
+    }
+
+    private fun enqueueAudioOperation(
+        onComplete: (kotlin.Result<Result>) -> Unit,
+        operation: () -> Result,
+    ) {
+        if (closed || !busy.compareAndSet(false, true)) {
+            mainHandler.post {
+                onComplete(kotlin.Result.failure(IllegalStateException("Audio comparison is already running.")))
+            }
+            return
+        }
+        cancelled = false
+        executor.execute {
+            try {
+                check(!closed && !cancelled) { "Audio comparison was cancelled." }
+                val result = operation()
+                if (!cancelled) mainHandler.post { onComplete(kotlin.Result.success(result)) }
+            } catch (error: Exception) {
+                if (!closed && !cancelled) {
+                    mainHandler.post { onComplete(kotlin.Result.failure(error)) }
+                }
+            } finally {
+                recorder?.let { audioRecord ->
+                    runCatching { audioRecord.release() }
+                    recorder = null
+                }
+                busy.set(false)
+            }
+        }
+    }
+
+    private fun resultFor(audioPairs: List<Pair<PcmAudio, PcmAudio>>): Result =
+        Result(
+            audioPairs.map { (reference, comparison) ->
+                AudioComparison(
+                    referenceAudio = reference,
+                    comparisonAudio = comparison,
+                    distance = AcousticMatcher.distance(reference, comparison),
+                )
+            },
+        )
 
     private fun synthesize(text: String, file: File) {
         val id = UUID.randomUUID().toString()

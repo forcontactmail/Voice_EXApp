@@ -33,6 +33,15 @@ class AcousticMatcherTest {
     }
 
     @Test
+    fun spectraShareFrequencyBinsAndLocateDifferentTones() {
+        val first = AcousticMatcher.spectrum(PcmAudio(16_000, voicedSignal(intArrayOf(320))))
+        val second = AcousticMatcher.spectrum(PcmAudio(16_000, voicedSignal(intArrayOf(620))))
+
+        assertEquals(first.size, second.size)
+        assertTrue(first.indices.maxBy { first[it] } != second.indices.maxBy { second[it] })
+    }
+
+    @Test
     fun toleranceAppliesToScaledErrorScore() {
         assertEquals(9.3, AcousticMatcher.errorScore(0.93), 0.000001)
         assertEquals(10.2, AcousticMatcher.errorScore(1.02), 0.000001)

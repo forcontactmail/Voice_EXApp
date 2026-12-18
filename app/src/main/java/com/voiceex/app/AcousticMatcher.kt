@@ -59,6 +59,30 @@ internal object AcousticMatcher {
         return errorScore(distance) <= tolerance
     }
 
+    fun spectrum(audio: PcmAudio): DoubleArray {
+        val samples = resampleAndTrim(audio)
+        val spectrum = DoubleArray(FFT_SIZE / 2 + 1)
+        var frames = 0
+        var offset = 0
+        while (offset + FRAME_SIZE <= samples.size) {
+            val real = DoubleArray(FFT_SIZE)
+            val imaginary = DoubleArray(FFT_SIZE)
+            for (index in 0 until FRAME_SIZE) {
+                real[index] = samples[offset + index] *
+                    (0.54 - 0.46 * cos(2.0 * PI * index / (FRAME_SIZE - 1)))
+            }
+            fft(real, imaginary)
+            for (bin in spectrum.indices) {
+                spectrum[bin] += sqrt(real[bin] * real[bin] + imaginary[bin] * imaginary[bin])
+            }
+            frames++
+            offset += FRAME_STEP
+        }
+        require(frames > 0) { "Audio is too short to calculate a spectrum." }
+        for (bin in spectrum.indices) spectrum[bin] /= frames
+        return spectrum
+    }
+
     fun readWav(bytes: ByteArray): PcmAudio {
         require(bytes.size >= 44 && ascii(bytes, 0, 4) == "RIFF" && ascii(bytes, 8, 4) == "WAVE") {
             "Synthesized audio is not a valid WAV file."
