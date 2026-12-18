@@ -416,6 +416,9 @@ class MainActivity : androidx.activity.ComponentActivity() {
                             onCompareTtsWords = ::runTtsPairComparison,
                             onAcousticToleranceChange = ::saveAcousticTolerance,
                             onRunMicrophoneAcousticTest = ::runMicrophoneAcousticTest,
+                            onSpeakAcousticWord = { word ->
+                                speak(word, uiState.currentAnswerRecognitionLanguage)
+                            },
                             onMistakeRepetitionsChange = ::saveMistakeRepetitions,
                             onMistakeThresholdChange = ::saveMistakeThreshold,
                             onOpenHistory = ::loadHistory,
@@ -3042,6 +3045,7 @@ private fun VoicePracticeScreen(
     onCompareTtsWords: (String, String) -> Unit,
     onAcousticToleranceChange: (Int) -> Unit,
     onRunMicrophoneAcousticTest: (String) -> Unit,
+    onSpeakAcousticWord: (String) -> Unit,
     onMistakeRepetitionsChange: (Int) -> Unit,
     onMistakeThresholdChange: (Int) -> Unit,
     onOpenHistory: () -> Unit,
@@ -3422,7 +3426,18 @@ private fun VoicePracticeScreen(
                             label = { Text("Reference word") },
                             singleLine = true,
                         )
-                        if (state.acousticCalibrationEnabled) {
+                        OutlinedButton(
+                            onClick = { onSpeakAcousticWord(acousticReferenceWord) },
+                            enabled = !state.isActive && acousticReferenceWord.isNotBlank(),
+                        ) {
+                            Text("Озвучить")
+                        }
+                    }
+                    if (state.acousticCalibrationEnabled) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
                             OutlinedTextField(
                                 value = acousticComparisonWord,
                                 onValueChange = { acousticComparisonWord = it },
@@ -3440,6 +3455,12 @@ private fun VoicePracticeScreen(
                                     },
                                 ),
                             )
+                            OutlinedButton(
+                                onClick = { onSpeakAcousticWord(acousticComparisonWord) },
+                                enabled = !state.isActive && acousticComparisonWord.isNotBlank(),
+                            ) {
+                                Text("Озвучить")
+                            }
                         }
                     }
                     Text(
