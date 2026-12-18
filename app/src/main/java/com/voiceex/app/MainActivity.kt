@@ -954,12 +954,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
     }
 
     private fun runAcousticComparison(referenceWord: String, comparisonWord: String) {
-        if (uiState.isActive) {
-            updateState {
-                copy(acousticTestStatus = "Pause practice before running the sound comparison.")
-            }
-            return
-        }
+        if (uiState.isActive) pausePractice()
         val normalizedReference = referenceWord.trim()
         val normalizedComparison = comparisonWord.trim()
         if (normalizedReference.isBlank()) {
@@ -3687,11 +3682,6 @@ private fun VoicePracticeScreen(
                         onClick = {
                             onCompareAcousticWords(acousticReferenceWord, acousticComparisonWord)
                         },
-                        enabled = !state.isActive && !state.acousticTestEnabled &&
-                            state.acousticReferenceAudioReady &&
-                            state.acousticComparisonAudioReady &&
-                            acousticReferenceWord.isNotBlank() &&
-                            acousticComparisonWord.isNotBlank(),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text("Сравнить звук")
