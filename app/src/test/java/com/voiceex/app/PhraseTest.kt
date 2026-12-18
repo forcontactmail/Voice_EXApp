@@ -398,6 +398,8 @@ class PhraseTest {
         assertTrue(isRestartQuestionsCommand("Questions Restart"))
         assertFalse(isRestartQuestionsCommand("Restart"))
         assertTrue(isQuestionsErrorsCommand("Questions Errors"))
+        assertTrue(isQuestionsErrorsCommand("Questions Error"))
+        assertTrue(isQuestionsErrorsCommand("Questions Error Count"))
         assertFalse(isQuestionsErrorsCommand("Errors"))
     }
 
@@ -551,7 +553,9 @@ class PhraseTest {
         assertTrue(isRepeatCommand("Questions Frage wiederholen", "DE"))
         assertTrue(isSkipCommand("Questions Frage überspringen", "DE"))
         assertTrue(isRestartQuestionsCommand("Questions Neu starten", "DE"))
+        assertTrue(isRestartQuestionsCommand("Questions Restart", "DE"))
         assertTrue(isQuestionsErrorsCommand("Questions Fehler", "DE"))
+        assertTrue(isQuestionsErrorsCommand("Questions Errors", "DE"))
         assertEquals(
             PhraseNavigationCommand.FirstPhrase,
             parsePhraseNavigationCommand("Questions Von Anfang an", "DE"),

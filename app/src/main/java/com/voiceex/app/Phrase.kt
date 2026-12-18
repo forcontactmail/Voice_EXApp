@@ -328,12 +328,15 @@ val voiceCommandDescriptions = listOf(
     VoiceCommandDescription(
         "restart",
         "Restart practice with the current filter",
-        mapOf("EN" to listOf("Restart"), "DE" to listOf("Neu starten")),
+        mapOf("EN" to listOf("Restart"), "DE" to listOf("Neu starten", "Restart")),
     ),
     VoiceCommandDescription(
         "errors",
         "Hear the current question's error count",
-        mapOf("EN" to listOf("Errors"), "DE" to listOf("Fehler")),
+        mapOf(
+            "EN" to listOf("Errors", "Error", "Error count"),
+            "DE" to listOf("Fehler", "Errors", "Error count"),
+        ),
     ),
 )
 

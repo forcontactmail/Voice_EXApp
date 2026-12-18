@@ -37,7 +37,7 @@ Say the command phrases in English using the selected study-language recognizer.
 - **Go back several questions:** “QUESTIONS Go Back Three Questions”, “QUESTIONS Previous Two Questions”, or use a number, for example “QUESTIONS Go Back 4 Questions”. The position stops at the first question if the requested number goes past the beginning.
 - **Return to the beginning:** “QUESTIONS First” or “QUESTIONS Start from the Beginning”.
 - **Restart practice:** “QUESTIONS Restart” starts a new session using the currently selected test filter.
-- **Hear the current question's error count:** “QUESTIONS Errors” reads its `ERROR_COUNT` value. An unanswered question is announced as not answered yet.
+- **Hear the current question's error count:** “QUESTIONS Errors” (also “QUESTIONS Error” or “QUESTIONS Error Count”) reads its `ERROR_COUNT` value. An unanswered question is announced as not answered yet.
 - **Hear your first-try rating:** “QUESTIONS Rating”. The app reports how many unique questions you have answered and the percentage answered correctly on the first attempt. The rating is kept only for the current app session and resets when you restart the app, change the question list, or clear it.
 - **Clear your first-try rating:** “QUESTIONS Clear Rating”. This resets the current statistics so a new rating starts from zero.
 
