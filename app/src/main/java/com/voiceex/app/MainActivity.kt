@@ -4100,7 +4100,7 @@ private fun AcousticWaveformDialog(
     val referenceWaveform = remember(referenceAudio) { AcousticMatcher.waveform(referenceAudio) }
     val comparisonWaveform = remember(comparisonAudio) { AcousticMatcher.waveform(comparisonAudio) }
     val alignedComparison = remember(referenceWaveform, comparisonWaveform) {
-        AcousticMatcher.alignWaveformAmplitude(referenceWaveform, comparisonWaveform)
+        AcousticMatcher.alignWaveformToReference(referenceWaveform, comparisonWaveform)
     }
     val horizontalRange = maxOf(
         referenceWaveform.durationSeconds,
@@ -4189,8 +4189,9 @@ private fun AcousticWaveformDialog(
                     fontSize = 11.sp,
                 )
                 Text(
-                    "Начало каждой огибающей — начало произнесения. Длительность записи не меняется; " +
-                        "максимум амплитуды совмещён с эталоном (×${"%.3f".format(Locale.US, alignedComparison.amplitudeScale)}).",
+                    "Начало каждой огибающей — начало произнесения. Проверяемая запись " +
+                        "растянута/сжата до длительности эталона (×${"%.3f".format(Locale.US, alignedComparison.timeScale)}); " +
+                        "максимум амплитуды совмещён (×${"%.3f".format(Locale.US, alignedComparison.amplitudeScale)}).",
                     color = Ink,
                     fontSize = 12.sp,
                 )

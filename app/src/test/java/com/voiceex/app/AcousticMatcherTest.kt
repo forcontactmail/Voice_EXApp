@@ -77,11 +77,38 @@ class AcousticMatcherTest {
     }
 
     @Test
-    fun amplitudeAlignmentMatchesPeakWithoutChangingDuration() {
+    fun waveformAlignmentCompressesToReferenceDurationAndMatchesPeak() {
         val reference = AcousticWaveform(
             amplitudes = doubleArrayOf(0.1, 0.8),
             durationSeconds = 0.02,
             area = 0.009,
+            frameDurationSeconds = 0.01,
+        )
+        val comparison = AcousticWaveform(
+            amplitudes = doubleArrayOf(0.2, 0.3, 0.4, 0.6),
+            durationSeconds = 0.04,
+            area = 0.015,
+            frameDurationSeconds = 0.01,
+        )
+
+        val aligned = AcousticMatcher.alignWaveformToReference(reference, comparison)
+
+        assertEquals(reference.durationSeconds, aligned.durationSeconds, 0.000001)
+        assertEquals(0.5, aligned.timeScale, 0.000001)
+        assertEquals(
+            reference.amplitudes.maxOrNull() ?: 0.0,
+            aligned.amplitudes.maxOrNull() ?: 0.0,
+            0.000001,
+        )
+        assertEquals(2.0, aligned.amplitudeScale, 0.000001)
+    }
+
+    @Test
+    fun waveformAlignmentStretchesToReferenceDurationAndMatchesPeak() {
+        val reference = AcousticWaveform(
+            amplitudes = doubleArrayOf(0.1, 0.8, 0.4, 0.2),
+            durationSeconds = 0.04,
+            area = 0.015,
             frameDurationSeconds = 0.01,
         )
         val comparison = AcousticWaveform(
@@ -91,15 +118,16 @@ class AcousticMatcherTest {
             frameDurationSeconds = 0.01,
         )
 
-        val aligned = AcousticMatcher.alignWaveformAmplitude(reference, comparison)
+        val aligned = AcousticMatcher.alignWaveformToReference(reference, comparison)
 
-        assertEquals(comparison.durationSeconds, aligned.durationSeconds, 0.000001)
+        assertEquals(reference.durationSeconds, aligned.durationSeconds, 0.000001)
+        assertEquals(2.0, aligned.timeScale, 0.000001)
+        assertEquals(4, aligned.amplitudes.size)
         assertEquals(
             reference.amplitudes.maxOrNull() ?: 0.0,
             aligned.amplitudes.maxOrNull() ?: 0.0,
             0.000001,
         )
-        assertEquals(2.0, aligned.amplitudeScale, 0.000001)
     }
 
     @Test

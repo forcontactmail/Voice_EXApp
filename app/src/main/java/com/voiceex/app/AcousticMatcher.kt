@@ -3,6 +3,7 @@ package com.voiceex.app
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.ln
 import kotlin.math.log10
@@ -24,10 +25,11 @@ internal data class AcousticWaveform(
     val frameDurationSeconds: Double,
 )
 
-internal data class AmplitudeAlignedWaveform(
+internal data class AlignedAcousticWaveform(
     val amplitudes: DoubleArray,
     val durationSeconds: Double,
     val area: Double,
+    val timeScale: Double,
     val amplitudeScale: Double,
     val frameDurationSeconds: Double,
 )
@@ -73,10 +75,10 @@ internal object AcousticMatcher {
         )
     }
 
-    fun alignWaveformAmplitude(
+    fun alignWaveformToReference(
         reference: AcousticWaveform,
         comparison: AcousticWaveform,
-    ): AmplitudeAlignedWaveform {
+    ): AlignedAcousticWaveform {
         require(reference.area.isFinite() && comparison.area.isFinite()) {
             "Cannot align waveforms with invalid area."
         }
@@ -85,6 +87,9 @@ internal object AcousticMatcher {
         ) {
             "Cannot align waveforms with zero area or duration."
         }
+        require(reference.frameDurationSeconds > 0.0 && comparison.frameDurationSeconds > 0.0) {
+            "Cannot align waveforms with zero frame duration."
+        }
         val referencePeak = reference.amplitudes.maxOrNull() ?: 0.0
         val comparisonPeak = comparison.amplitudes.maxOrNull() ?: 0.0
         require(referencePeak.isFinite() && comparisonPeak.isFinite() &&
@@ -92,15 +97,42 @@ internal object AcousticMatcher {
         ) {
             "Cannot align waveforms with zero or invalid peak amplitude."
         }
-        val amplitudeScale = referencePeak / comparisonPeak
-        return AmplitudeAlignedWaveform(
-            amplitudes = DoubleArray(comparison.amplitudes.size) {
-                comparison.amplitudes[it] * amplitudeScale
-            },
-            durationSeconds = comparison.durationSeconds,
-            area = comparison.area * amplitudeScale,
+        val timeScale = reference.durationSeconds / comparison.durationSeconds
+        val frameDurationSeconds = reference.frameDurationSeconds
+        val frameCount = ceil(reference.durationSeconds / frameDurationSeconds)
+            .toInt()
+            .coerceAtLeast(1)
+        val timeAlignedAmplitudes = DoubleArray(frameCount) { index ->
+            val comparisonTime = index * frameDurationSeconds / timeScale
+            val sourcePosition = comparisonTime / comparison.frameDurationSeconds
+            val left = sourcePosition.toInt().coerceIn(0, comparison.amplitudes.lastIndex)
+            val right = (left + 1).coerceAtMost(comparison.amplitudes.lastIndex)
+            val fraction = (sourcePosition - left).coerceIn(0.0, 1.0)
+            comparison.amplitudes[left] * (1.0 - fraction) +
+                comparison.amplitudes[right] * fraction
+        }
+        val timeAlignedPeak = timeAlignedAmplitudes.maxOrNull() ?: 0.0
+        require(timeAlignedPeak.isFinite() && timeAlignedPeak > 0.0) {
+            "Cannot align waveforms with zero or invalid peak amplitude."
+        }
+        val amplitudeScale = referencePeak / timeAlignedPeak
+        val alignedAmplitudes = DoubleArray(timeAlignedAmplitudes.size) {
+            timeAlignedAmplitudes[it] * amplitudeScale
+        }
+        val area = alignedAmplitudes.indices.sumOf { index ->
+            val frameDuration = minOf(
+                frameDurationSeconds,
+                (reference.durationSeconds - index * frameDurationSeconds).coerceAtLeast(0.0),
+            )
+            alignedAmplitudes[index] * frameDuration
+        }
+        return AlignedAcousticWaveform(
+            amplitudes = alignedAmplitudes,
+            durationSeconds = reference.durationSeconds,
+            area = area,
+            timeScale = timeScale,
             amplitudeScale = amplitudeScale,
-            frameDurationSeconds = comparison.frameDurationSeconds,
+            frameDurationSeconds = frameDurationSeconds,
         )
     }
 
