@@ -70,6 +70,27 @@ internal class AcousticVoiceMatcher(context: Context) {
         onReadyToRecord: (() -> Unit)? = null,
         onComplete: (kotlin.Result<Result>) -> Unit,
     ) {
+        enqueueComparison(referenceTexts, language, voiceName, true, onReadyToRecord, onComplete)
+    }
+
+    fun compareReferences(
+        referenceTexts: List<String>,
+        language: String,
+        voiceName: String?,
+        onComplete: (kotlin.Result<Result>) -> Unit,
+    ) {
+        require(referenceTexts.size == 2) { "Exactly two reference words are needed for calibration." }
+        enqueueComparison(referenceTexts, language, voiceName, false, null, onComplete)
+    }
+
+    private fun enqueueComparison(
+        referenceTexts: List<String>,
+        language: String,
+        voiceName: String?,
+        recordFromMicrophone: Boolean,
+        onReadyToRecord: (() -> Unit)?,
+        onComplete: (kotlin.Result<Result>) -> Unit,
+    ) {
         require(referenceTexts.isNotEmpty())
         if (closed || !busy.compareAndSet(false, true)) {
             mainHandler.post {
@@ -96,6 +117,20 @@ internal class AcousticVoiceMatcher(context: Context) {
                     ) { "No text-to-speech voice is available for $language." }
                 }
 
+                val spokenAudio = if (recordFromMicrophone) {
+                    val ready = CountDownLatch(1)
+                    mainHandler.post {
+                        try {
+                            if (!closed && !cancelled) onReadyToRecord?.invoke()
+                        } finally {
+                            ready.countDown()
+                        }
+                    }
+                    check(ready.await(3, TimeUnit.SECONDS)) { "Could not start microphone recording." }
+                    recordUtterance()
+                } else {
+                    null
+                }
                 val referenceAudio = referenceTexts.map { text ->
                     check(!closed && !cancelled) { "Audio comparison was cancelled." }
                     val file = File.createTempFile("voiceex-audio-", ".wav", appContext.cacheDir)
@@ -103,17 +138,12 @@ internal class AcousticVoiceMatcher(context: Context) {
                     synthesize(text, file)
                     AcousticMatcher.readWav(file.readBytes())
                 }
-                val ready = CountDownLatch(1)
-                mainHandler.post {
-                    try {
-                        if (!closed && !cancelled) onReadyToRecord?.invoke()
-                    } finally {
-                        ready.countDown()
-                    }
+                val distances = if (recordFromMicrophone) {
+                    val recorded = requireNotNull(spokenAudio)
+                    referenceAudio.map { AcousticMatcher.distance(it, recorded) }
+                } else {
+                    listOf(AcousticMatcher.distance(referenceAudio[0], referenceAudio[1]))
                 }
-                check(ready.await(3, TimeUnit.SECONDS)) { "Could not start microphone recording." }
-                val spokenAudio = recordUtterance()
-                val distances = referenceAudio.map { AcousticMatcher.distance(it, spokenAudio) }
                 mainHandler.post { onComplete(kotlin.Result.success(Result(distances))) }
             } catch (error: Exception) {
                 if (!closed && !cancelled) {
