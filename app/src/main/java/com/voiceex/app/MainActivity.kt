@@ -4113,18 +4113,16 @@ private fun AcousticWaveformDialog(
 ) {
     val referenceWaveform = remember(referenceAudio) { AcousticMatcher.waveform(referenceAudio) }
     val comparisonWaveform = remember(comparisonAudio) { AcousticMatcher.waveform(comparisonAudio) }
-    val comparisonTimeScale = remember(referenceWaveform, comparisonWaveform) {
-        AcousticMatcher.areaMatchedDurationScale(referenceWaveform, comparisonWaveform)
+    val alignedComparison = remember(referenceWaveform, comparisonWaveform) {
+        AcousticMatcher.alignWaveformToReference(referenceWaveform, comparisonWaveform)
     }
-    val adjustedComparisonDuration = comparisonWaveform.durationSeconds * comparisonTimeScale
-    val horizontalRange = maxOf(referenceWaveform.durationSeconds, adjustedComparisonDuration).coerceAtLeast(1e-6)
+    val horizontalRange = referenceWaveform.durationSeconds.coerceAtLeast(1e-6)
     val maxAmplitude = maxOf(
         referenceWaveform.amplitudes.maxOrNull() ?: 0.0,
-        comparisonWaveform.amplitudes.maxOrNull() ?: 0.0,
+        alignedComparison.amplitudes.maxOrNull() ?: 0.0,
     ).coerceAtLeast(1e-9)
     val referenceColor = Color(0xFF1976D2)
     val comparisonColor = Color(0xFFD84343)
-    val adjustedComparisonArea = comparisonWaveform.area * comparisonTimeScale
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -4182,25 +4180,25 @@ private fun AcousticWaveformDialog(
                     }
 
                     drawWaveform(referenceWaveform.amplitudes, referenceWaveform.durationSeconds, referenceColor)
-                    drawWaveform(comparisonWaveform.amplitudes, adjustedComparisonDuration, comparisonColor)
+                    drawWaveform(alignedComparison.amplitudes, alignedComparison.durationSeconds, comparisonColor)
                 }
                 Text(
-                    "Время: 0–${"%.2f".format(Locale.US, horizontalRange)} с    Амплитуда: RMS",
+                    "Общие оси: 0–${"%.2f".format(Locale.US, horizontalRange)} с; амплитуда RMS",
                     color = Muted,
                     fontSize = 11.sp,
                 )
-                val action = if (comparisonTimeScale >= 1.0) "растянута" else "сжата"
                 Text(
                     "Запись: ${"%.3f".format(Locale.US, comparisonWaveform.durationSeconds)} с → " +
-                        "$action ×${"%.3f".format(Locale.US, comparisonTimeScale)} → " +
-                        "${"%.3f".format(Locale.US, adjustedComparisonDuration)} с " +
+                        "время ×${"%.3f".format(Locale.US, alignedComparison.timeScale)}; " +
+                        "амплитуда ×${"%.3f".format(Locale.US, alignedComparison.amplitudeScale)} → " +
+                        "${"%.3f".format(Locale.US, alignedComparison.durationSeconds)} с " +
                         "(эталон: ${"%.3f".format(Locale.US, referenceWaveform.durationSeconds)} с)",
                     color = Ink,
                     fontSize = 12.sp,
                 )
                 Text(
                     "Площадь 1: ${"%.4f".format(Locale.US, referenceWaveform.area)} · " +
-                        "площадь 2 после подгонки: ${"%.4f".format(Locale.US, adjustedComparisonArea)}",
+                        "площадь 2 после подгонки: ${"%.4f".format(Locale.US, alignedComparison.area)}",
                     color = Muted,
                     fontSize = 11.sp,
                 )

@@ -23,6 +23,14 @@ internal data class AcousticWaveform(
     val area: Double,
 )
 
+internal data class AlignedAcousticWaveform(
+    val amplitudes: DoubleArray,
+    val durationSeconds: Double,
+    val timeScale: Double,
+    val amplitudeScale: Double,
+    val area: Double,
+)
+
 internal object AcousticMatcher {
     private const val TARGET_SAMPLE_RATE = 16_000
     private const val FRAME_SIZE = 400
@@ -59,14 +67,27 @@ internal object AcousticMatcher {
         return AcousticWaveform(amplitudes, durationSeconds, area)
     }
 
-    fun areaMatchedDurationScale(reference: AcousticWaveform, comparison: AcousticWaveform): Double {
+    fun alignWaveformToReference(
+        reference: AcousticWaveform,
+        comparison: AcousticWaveform,
+    ): AlignedAcousticWaveform {
         require(reference.area.isFinite() && comparison.area.isFinite()) {
             "Cannot align waveforms with invalid area."
         }
-        require(reference.area > 0.0 && comparison.area > 0.0) {
-            "Cannot align waveforms with zero area."
+        require(reference.area > 0.0 && comparison.area > 0.0 &&
+            reference.durationSeconds > 0.0 && comparison.durationSeconds > 0.0
+        ) {
+            "Cannot align waveforms with zero area or duration."
         }
-        return reference.area / comparison.area
+        val timeScale = reference.durationSeconds / comparison.durationSeconds
+        val amplitudeScale = reference.area / (comparison.area * timeScale)
+        return AlignedAcousticWaveform(
+            amplitudes = DoubleArray(comparison.amplitudes.size) { comparison.amplitudes[it] * amplitudeScale },
+            durationSeconds = reference.durationSeconds,
+            timeScale = timeScale,
+            amplitudeScale = amplitudeScale,
+            area = comparison.area * timeScale * amplitudeScale,
+        )
     }
 
     fun errorScore(distance: Double): Double {
