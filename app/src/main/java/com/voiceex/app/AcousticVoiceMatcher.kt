@@ -6,12 +6,11 @@ import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioFormat
 import android.media.AudioRecord
-import android.media.AudioTrack
+import android.media.MediaPlayer
 import android.media.MediaRecorder
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
-import android.os.SystemClock
 import android.speech.tts.TextToSpeech
 import android.speech.tts.UtteranceProgressListener
 import androidx.core.content.ContextCompat
@@ -31,12 +30,12 @@ internal class AcousticVoiceMatcher(context: Context) {
     private val executor = Executors.newSingleThreadExecutor()
     private val initialized = CountDownLatch(1)
     private val busy = AtomicBoolean(false)
-    private val playbackExecutor = Executors.newSingleThreadExecutor()
     private val playbackAttemptId = AtomicLong()
     @Volatile private var closed = false
     @Volatile private var cancelled = false
     @Volatile private var recorder: AudioRecord? = null
-    @Volatile private var playbackTrack: AudioTrack? = null
+    @Volatile private var playbackPlayer: MediaPlayer? = null
+    @Volatile private var playbackFile: File? = null
     @Volatile private var initializationStatus = TextToSpeech.ERROR
     private val textToSpeech = TextToSpeech(appContext) { status ->
         initializationStatus = status
@@ -162,61 +161,71 @@ internal class AcousticVoiceMatcher(context: Context) {
 
     fun playAudio(audio: PcmAudio, onComplete: (kotlin.Result<Unit>) -> Unit) {
         if (closed) {
-            mainHandler.post {
-                onComplete(kotlin.Result.failure(IllegalStateException("Audio comparison is closed.")))
-            }
+            mainHandler.post { onComplete(kotlin.Result.failure(IllegalStateException("Audio comparison is closed."))) }
             return
         }
         val attemptId = playbackAttemptId.incrementAndGet()
-        playbackTrack?.let { track -> runCatching { track.stop() } }
-        playbackExecutor.execute {
-            var track: AudioTrack? = null
-            try {
-                check(!closed && playbackAttemptId.get() == attemptId) { "Audio playback was cancelled." }
-                val format = AudioFormat.Builder()
-                    .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
-                    .setSampleRate(audio.sampleRate)
-                    .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
-                    .build()
-                val attributes = AudioAttributes.Builder()
+        stopPlaybackResources()
+        val file = try {
+            File.createTempFile("voiceex-playback-", ".wav", appContext.cacheDir)
+        } catch (error: Exception) {
+            mainHandler.post {
+                if (!closed && playbackAttemptId.get() == attemptId) onComplete(kotlin.Result.failure(error))
+            }
+            return
+        }
+        val player = try {
+            MediaPlayer()
+        } catch (error: Exception) {
+            file.delete()
+            mainHandler.post {
+                if (!closed && playbackAttemptId.get() == attemptId) onComplete(kotlin.Result.failure(error))
+            }
+            return
+        }
+        playbackFile = file
+        playbackPlayer = player
+        val completed = AtomicBoolean(false)
+        fun finish(result: kotlin.Result<Unit>) {
+            if (!completed.compareAndSet(false, true)) return
+            if (playbackPlayer === player) playbackPlayer = null
+            if (playbackFile === file) playbackFile = null
+            runCatching { player.release() }
+            file.delete()
+            if (!closed && playbackAttemptId.get() == attemptId) {
+                mainHandler.post {
+                    if (!closed && playbackAttemptId.get() == attemptId) onComplete(result)
+                }
+            }
+        }
+        try {
+            file.writeBytes(AcousticMatcher.toWavBytes(audio))
+            player.setAudioAttributes(
+                AudioAttributes.Builder()
                     .setUsage(AudioAttributes.USAGE_MEDIA)
                     .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
-                    .build()
-                val minBufferSize = AudioTrack.getMinBufferSize(
-                    audio.sampleRate,
-                    AudioFormat.CHANNEL_OUT_MONO,
-                    AudioFormat.ENCODING_PCM_16BIT,
-                )
-                check(minBufferSize > 0) { "This device cannot play ${audio.sampleRate} Hz audio." }
-                track = AudioTrack.Builder()
-                    .setAudioAttributes(attributes)
-                    .setAudioFormat(format)
-                    .setBufferSizeInBytes(maxOf(audio.samples.size * 2, minBufferSize))
-                    .setTransferMode(AudioTrack.MODE_STATIC)
-                    .build()
-                check(track.state == AudioTrack.STATE_INITIALIZED) { "Could not initialize audio playback." }
-                playbackTrack = track
-                val written = track.write(audio.samples, 0, audio.samples.size, AudioTrack.WRITE_BLOCKING)
-                check(written == audio.samples.size) { "Could not load the saved audio for playback." }
-                track.play()
-                val deadline = SystemClock.elapsedRealtime() + audio.samples.size * 1_000L / audio.sampleRate + 3_000L
-                while (playbackAttemptId.get() == attemptId &&
-                    track.playbackHeadPosition < audio.samples.size &&
-                    SystemClock.elapsedRealtime() < deadline
-                ) {
-                    Thread.sleep(20)
+                    .build(),
+            )
+            player.setDataSource(file.absolutePath)
+            player.setOnPreparedListener { prepared ->
+                if (!closed && playbackAttemptId.get() == attemptId && playbackPlayer === player) {
+                    try {
+                        prepared.start()
+                    } catch (error: Exception) {
+                        finish(kotlin.Result.failure(error))
+                    }
                 }
-                check(playbackAttemptId.get() == attemptId) { "Audio playback was cancelled." }
-                check(track.playbackHeadPosition >= audio.samples.size) { "Audio playback timed out." }
-                mainHandler.post { onComplete(kotlin.Result.success(Unit)) }
-            } catch (error: Exception) {
-                if (!closed && playbackAttemptId.get() == attemptId) {
-                    mainHandler.post { onComplete(kotlin.Result.failure(error)) }
-                }
-            } finally {
-                if (playbackTrack === track) playbackTrack = null
-                track?.release()
             }
+            player.setOnCompletionListener {
+                finish(kotlin.Result.success(Unit))
+            }
+            player.setOnErrorListener { _, what, extra ->
+                finish(kotlin.Result.failure(IllegalStateException("Media playback failed (what=$what, extra=$extra).")))
+                true
+            }
+            player.prepareAsync()
+        } catch (error: Exception) {
+            finish(kotlin.Result.failure(error))
         }
     }
 
@@ -288,18 +297,30 @@ internal class AcousticVoiceMatcher(context: Context) {
         cancelled = true
         textToSpeech.stop()
         playbackAttemptId.incrementAndGet()
-        playbackTrack?.let { track -> runCatching { track.stop() } }
+        stopPlaybackResources()
         recorder?.let { audioRecord ->
             runCatching { audioRecord.stop() }
         }
     }
 
     fun close() {
+        closed = true
         cancel()
         executor.shutdownNow()
-        playbackExecutor.shutdownNow()
         textToSpeech.stop()
         textToSpeech.shutdown()
+    }
+
+    private fun stopPlaybackResources() {
+        val player = playbackPlayer
+        playbackPlayer = null
+        val file = playbackFile
+        playbackFile = null
+        if (player != null) {
+            runCatching { player.stop() }
+            runCatching { player.release() }
+        }
+        file?.delete()
     }
 
     private fun configureVoice(language: String, voiceName: String?) {

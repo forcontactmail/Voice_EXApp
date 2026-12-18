@@ -4019,8 +4019,11 @@ private fun AcousticSpectrumDialog(
     comparisonAudio: PcmAudio,
     onDismiss: () -> Unit,
 ) {
-    val referenceSpectrum = remember(referenceAudio) { AcousticMatcher.spectrum(referenceAudio) }
-    val comparisonSpectrum = remember(comparisonAudio) { AcousticMatcher.spectrum(comparisonAudio) }
+    val alignedSpectra = remember(referenceAudio, comparisonAudio) {
+        AcousticMatcher.alignedSpectra(referenceAudio, comparisonAudio)
+    }
+    val referenceSpectrum = alignedSpectra.first
+    val comparisonSpectrum = alignedSpectra.second
     val maxMagnitude = maxOf(
         referenceSpectrum.maxOrNull() ?: 0.0,
         comparisonSpectrum.maxOrNull() ?: 0.0,
@@ -4038,7 +4041,12 @@ private fun AcousticSpectrumDialog(
                 modifier = Modifier.padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("Спектры звука", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Спектры после выравнивания длительности",
+                    color = Ink,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(12.dp).background(referenceColor, RoundedCornerShape(6.dp)))

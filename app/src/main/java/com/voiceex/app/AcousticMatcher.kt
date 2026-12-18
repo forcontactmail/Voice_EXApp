@@ -31,22 +31,34 @@ internal object AcousticMatcher {
         require(firstFeatures.isNotEmpty() && secondFeatures.isNotEmpty()) {
             "Audio must contain a voiced utterance."
         }
+        return alignFeatures(firstFeatures, secondFeatures).distance
+    }
 
-        val rows = firstFeatures.size
-        val columns = secondFeatures.size
-        val costs = Array(rows + 1) { DoubleArray(columns + 1) { Double.POSITIVE_INFINITY } }
-        costs[0][0] = 0.0
-        for (row in 1..rows) {
-            for (column in 1..columns) {
-                val local = frameDistance(firstFeatures[row - 1], secondFeatures[column - 1])
-                costs[row][column] = local + minOf(
-                    costs[row - 1][column],
-                    costs[row][column - 1],
-                    costs[row - 1][column - 1],
-                )
+    fun alignedSpectra(first: PcmAudio, second: PcmAudio): Pair<DoubleArray, DoubleArray> {
+        val firstSamples = resampleAndTrim(first)
+        val secondSamples = resampleAndTrim(second)
+        val firstFeatures = features(firstSamples)
+        val secondFeatures = features(secondSamples)
+        require(firstFeatures.isNotEmpty() && secondFeatures.isNotEmpty()) {
+            "Audio must contain a voiced utterance."
+        }
+
+        val alignment = alignFeatures(firstFeatures, secondFeatures).path
+        val firstFrames = spectrumFrames(firstSamples)
+        val secondFrames = spectrumFrames(secondSamples)
+        val firstSpectrum = DoubleArray(FFT_SIZE / 2 + 1)
+        val secondSpectrum = DoubleArray(FFT_SIZE / 2 + 1)
+        alignment.forEach { (firstIndex, secondIndex) ->
+            for (bin in firstSpectrum.indices) {
+                firstSpectrum[bin] += firstFrames[firstIndex][bin]
+                secondSpectrum[bin] += secondFrames[secondIndex][bin]
             }
         }
-        return (costs[rows][columns] / (rows + columns)).coerceAtLeast(0.0)
+        for (bin in firstSpectrum.indices) {
+            firstSpectrum[bin] /= alignment.size
+            secondSpectrum[bin] /= alignment.size
+        }
+        return firstSpectrum to secondSpectrum
     }
 
     fun errorScore(distance: Double): Double {
@@ -61,26 +73,40 @@ internal object AcousticMatcher {
 
     fun spectrum(audio: PcmAudio): DoubleArray {
         val samples = resampleAndTrim(audio)
+        val frames = spectrumFrames(samples)
         val spectrum = DoubleArray(FFT_SIZE / 2 + 1)
-        var frames = 0
-        var offset = 0
-        while (offset + FRAME_SIZE <= samples.size) {
-            val real = DoubleArray(FFT_SIZE)
-            val imaginary = DoubleArray(FFT_SIZE)
-            for (index in 0 until FRAME_SIZE) {
-                real[index] = samples[offset + index] *
-                    (0.54 - 0.46 * cos(2.0 * PI * index / (FRAME_SIZE - 1)))
-            }
-            fft(real, imaginary)
-            for (bin in spectrum.indices) {
-                spectrum[bin] += sqrt(real[bin] * real[bin] + imaginary[bin] * imaginary[bin])
-            }
-            frames++
-            offset += FRAME_STEP
+        frames.forEach { frame ->
+            for (bin in spectrum.indices) spectrum[bin] += frame[bin]
         }
-        require(frames > 0) { "Audio is too short to calculate a spectrum." }
-        for (bin in spectrum.indices) spectrum[bin] /= frames
+        for (bin in spectrum.indices) spectrum[bin] /= frames.size
         return spectrum
+    }
+
+    fun toWavBytes(audio: PcmAudio): ByteArray {
+        require(audio.sampleRate > 0) { "Audio sample rate must be positive." }
+        val dataLength = audio.samples.size.toLong() * 2
+        require(dataLength <= Int.MAX_VALUE - 44L) { "Audio is too large to save as WAV." }
+        val bytes = ByteArray(44 + dataLength.toInt())
+        val buffer = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        fun putAscii(value: String) {
+            buffer.put(value.toByteArray(Charsets.US_ASCII))
+        }
+
+        putAscii("RIFF")
+        buffer.putInt(36 + dataLength.toInt())
+        putAscii("WAVE")
+        putAscii("fmt ")
+        buffer.putInt(16)
+        buffer.putShort(1)
+        buffer.putShort(1)
+        buffer.putInt(audio.sampleRate)
+        buffer.putInt(audio.sampleRate * 2)
+        buffer.putShort(2)
+        buffer.putShort(16)
+        putAscii("data")
+        buffer.putInt(dataLength.toInt())
+        audio.samples.forEach(buffer::putShort)
+        return bytes
     }
 
     fun readWav(bytes: ByteArray): PcmAudio {
@@ -196,6 +222,73 @@ internal object AcousticMatcher {
             offset += FRAME_STEP
         }
         return frames
+    }
+
+    private fun spectrumFrames(samples: DoubleArray): List<DoubleArray> {
+        val frames = mutableListOf<DoubleArray>()
+        var offset = 0
+        while (offset + FRAME_SIZE <= samples.size) {
+            val real = DoubleArray(FFT_SIZE)
+            val imaginary = DoubleArray(FFT_SIZE)
+            for (index in 0 until FRAME_SIZE) {
+                real[index] = samples[offset + index] *
+                    (0.54 - 0.46 * cos(2.0 * PI * index / (FRAME_SIZE - 1)))
+            }
+            fft(real, imaginary)
+            frames += DoubleArray(FFT_SIZE / 2 + 1) { bin ->
+                sqrt(real[bin] * real[bin] + imaginary[bin] * imaginary[bin])
+            }
+            offset += FRAME_STEP
+        }
+        require(frames.isNotEmpty()) { "Audio is too short to calculate a spectrum." }
+        return frames
+    }
+
+    private data class FeatureAlignment(
+        val distance: Double,
+        val path: List<Pair<Int, Int>>,
+    )
+
+    private fun alignFeatures(first: List<DoubleArray>, second: List<DoubleArray>): FeatureAlignment {
+        val rows = first.size
+        val columns = second.size
+        val costs = Array(rows + 1) { DoubleArray(columns + 1) { Double.POSITIVE_INFINITY } }
+        val directions = Array(rows + 1) { ByteArray(columns + 1) }
+        costs[0][0] = 0.0
+        for (row in 1..rows) {
+            for (column in 1..columns) {
+                val diagonal = costs[row - 1][column - 1]
+                val vertical = costs[row - 1][column]
+                val horizontal = costs[row][column - 1]
+                val (previous, direction) = when {
+                    diagonal <= vertical && diagonal <= horizontal -> diagonal to 0
+                    vertical <= horizontal -> vertical to 1
+                    else -> horizontal to 2
+                }
+                costs[row][column] = frameDistance(first[row - 1], second[column - 1]) + previous
+                directions[row][column] = direction.toByte()
+            }
+        }
+
+        val path = mutableListOf<Pair<Int, Int>>()
+        var row = rows
+        var column = columns
+        while (row > 0 && column > 0) {
+            path += (row - 1) to (column - 1)
+            when (directions[row][column].toInt()) {
+                0 -> {
+                    row--
+                    column--
+                }
+                1 -> row--
+                else -> column--
+            }
+        }
+        path.reverse()
+        return FeatureAlignment(
+            distance = (costs[rows][columns] / (rows + columns)).coerceAtLeast(0.0),
+            path = path,
+        )
     }
 
     private fun frameDistance(first: DoubleArray, second: DoubleArray): Double {

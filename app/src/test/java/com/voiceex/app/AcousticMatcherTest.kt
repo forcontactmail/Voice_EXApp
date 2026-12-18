@@ -1,5 +1,6 @@
 package com.voiceex.app
 
+import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -42,6 +43,37 @@ class AcousticMatcherTest {
     }
 
     @Test
+    fun alignedSpectraHandleDifferentUtteranceDurations() {
+        val first = PcmAudio(16_000, voicedSignal(intArrayOf(320), durationSeconds = 1))
+        val second = PcmAudio(16_000, voicedSignal(intArrayOf(320), durationSeconds = 2))
+
+        val (firstSpectrum, secondSpectrum) = AcousticMatcher.alignedSpectra(first, second)
+
+        assertEquals(firstSpectrum.size, secondSpectrum.size)
+        assertEquals(firstSpectrum.indices.maxBy { firstSpectrum[it] }, secondSpectrum.indices.maxBy { secondSpectrum[it] })
+    }
+
+    @Test
+    fun sameSteadyToneRemainsSimilarAtDifferentDurations() {
+        val first = PcmAudio(16_000, voicedSignal(intArrayOf(320), durationSeconds = 1))
+        val second = PcmAudio(16_000, voicedSignal(intArrayOf(320), durationSeconds = 2))
+        val differentTone = PcmAudio(16_000, voicedSignal(intArrayOf(620), durationSeconds = 2))
+
+        val distance = AcousticMatcher.distance(first, second)
+        assertTrue(distance < AcousticMatcher.distance(first, differentTone))
+    }
+
+    @Test
+    fun wavSerializationPreservesPcmSamples() {
+        val audio = PcmAudio(22_050, shortArrayOf(-12_000, -1, 0, 1, 12_000))
+
+        val restored = AcousticMatcher.readWav(AcousticMatcher.toWavBytes(audio))
+
+        assertEquals(audio.sampleRate, restored.sampleRate)
+        assertArrayEquals(audio.samples, restored.samples)
+    }
+
+    @Test
     fun toleranceAppliesToScaledErrorScore() {
         assertEquals(9.3, AcousticMatcher.errorScore(0.93), 0.000001)
         assertEquals(10.2, AcousticMatcher.errorScore(1.02), 0.000001)
@@ -54,9 +86,10 @@ class AcousticMatcherTest {
         assertFalse(AcousticMatcher.isMatch(0.01, 0))
     }
 
-    private fun voicedSignal(frequencies: IntArray): ShortArray {
-        val segmentSize = 16_000 / frequencies.size
-        return ShortArray(segmentSize * frequencies.size) { index ->
+    private fun voicedSignal(frequencies: IntArray, durationSeconds: Int = 1): ShortArray {
+        val sampleCount = 16_000 * durationSeconds
+        val segmentSize = sampleCount / frequencies.size
+        return ShortArray(sampleCount) { index ->
             val frequency = frequencies[(index / segmentSize).coerceAtMost(frequencies.lastIndex)]
             (sin(2.0 * PI * frequency * index / 16_000) * 12_000).toInt().toShort()
         }
