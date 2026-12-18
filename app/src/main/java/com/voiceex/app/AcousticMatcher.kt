@@ -249,13 +249,19 @@ internal object AcousticMatcher {
         val peakRms = frameRms.maxOrNull() ?: return samples
         val initialFrameCount = minOf(frameCount, 10)
         val initialNoiseFloor = frameRms.take(initialFrameCount).sorted()[initialFrameCount / 2]
-        val threshold = max(peakRms * 0.06, initialNoiseFloor * 3.0)
-        val onsetFrame = (0 until frameCount - 1).firstOrNull { frame ->
-            frameRms[frame] >= threshold && frameRms[frame + 1] >= threshold
+        val threshold = max(
+            peakRms * 0.06,
+            minOf(initialNoiseFloor * 3.0, peakRms * 0.5),
+        )
+        val onsetFrame = (0 until frameCount - 2).firstOrNull { frame ->
+            frameRms[frame] >= threshold &&
+                frameRms[frame + 1] >= threshold &&
+                frameRms[frame + 2] >= threshold
         } ?: return samples
         val endFrame = frameRms.indexOfLast { it >= threshold }
         if (endFrame < onsetFrame) return samples
-        val start = onsetFrame * WAVEFORM_FRAME_SIZE
+        val startFrame = (onsetFrame - 2).coerceAtLeast(0)
+        val start = startFrame * WAVEFORM_FRAME_SIZE
         val end = minOf((endFrame + 1) * WAVEFORM_FRAME_SIZE, samples.size)
         return samples.copyOfRange(start, end)
     }

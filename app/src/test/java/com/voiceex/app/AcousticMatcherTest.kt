@@ -55,9 +55,25 @@ class AcousticMatcherTest {
 
         val waveform = AcousticMatcher.waveform(PcmAudio(16_000, recording))
 
-        assertEquals(1.0, waveform.durationSeconds, 0.02)
+        assertEquals(1.0, waveform.durationSeconds, 0.03)
         assertEquals(0.01, waveform.frameDurationSeconds, 0.000001)
         assertTrue(waveform.amplitudes.first() > 0.0)
+    }
+
+    @Test
+    fun waveformIgnoresBriefPeakBeforeSpeechOnset() {
+        val transient = voicedSignal(intArrayOf(320)).copyOf(320)
+        val speech = voicedSignal(intArrayOf(320), durationSeconds = 1)
+        val speechOffset = transient.size + 3_200
+        val recording = ShortArray(speechOffset + speech.size)
+        transient.copyInto(recording)
+        speech.copyInto(recording, destinationOffset = speechOffset)
+
+        val waveform = AcousticMatcher.waveform(PcmAudio(16_000, recording))
+
+        assertEquals(1.02, waveform.durationSeconds, 0.02)
+        assertEquals(0.0, waveform.amplitudes[0], 0.000001)
+        assertTrue(waveform.amplitudes[2] > waveform.amplitudes[0])
     }
 
     @Test
