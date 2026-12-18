@@ -336,20 +336,22 @@ class PhraseTest {
     @Test
     fun normalizesRecognizedSpeechAndDetectsRepeatCommands() {
         assertEquals("i'd like coffee", normalizeSpeech("I’d like, coffee!"))
-        assertTrue(isRepeatCommand("Repeat question."))
-        assertTrue(isRepeatCommand("Повтори вопрос"))
-        assertFalse(isRepeatCommand("Repeat phrase"))
-        assertFalse(isRepeatCommand("Repeat this question"))
+        assertTrue(isRepeatCommand("Questions repeat."))
+        assertTrue(isRepeatCommand("Questions повтори вопрос"))
+        assertFalse(isRepeatCommand("Repeat"))
+        assertFalse(isRepeatCommand("Questions repeat this question"))
     }
 
     @Test
     fun detectsPracticeModeCommands() {
-        assertTrue(isStartPhrasesCommand("Start Phrases"))
-        assertTrue(isStartPhrasesCommand("Start phrases."))
-        assertFalse(isStartPhrasesCommand("Start Words"))
-        assertTrue(isStartWordsCommand("Start Words"))
-        assertTrue(isStartWordsCommand("Start words."))
-        assertFalse(isStartWordsCommand("Start Phrases"))
+        assertTrue(isStartPhrasesCommand("Questions Start Phrases"))
+        assertTrue(isStartPhrasesCommand("Questions start phrases."))
+        assertFalse(isStartPhrasesCommand("Start Phrases"))
+        assertFalse(isStartPhrasesCommand("Questions Start Words"))
+        assertTrue(isStartWordsCommand("Questions Start Words"))
+        assertTrue(isStartWordsCommand("Questions start words."))
+        assertFalse(isStartWordsCommand("Start Words"))
+        assertFalse(isStartWordsCommand("Questions Start Phrases"))
     }
 
     @Test
@@ -372,21 +374,31 @@ class PhraseTest {
 
     @Test
     fun detectsRatingCommand() {
-        assertTrue(isRatingCommand("Rating"))
-        assertTrue(isRatingCommand("Rating."))
-        assertTrue(isRatingCommand("What is my rating?"))
-        assertTrue(isRatingCommand("Show me my rating"))
-        assertTrue(isRatingCommand("What's my rating"))
+        assertTrue(isRatingCommand("Questions Rating"))
+        assertTrue(isRatingCommand("Questions Rating."))
+        assertTrue(isRatingCommand("Questions What is my rating?"))
+        assertTrue(isRatingCommand("Questions Show me my rating"))
+        assertTrue(isRatingCommand("Questions What's my rating"))
+        assertFalse(isRatingCommand("Rating"))
         assertFalse(isRatingCommand("Raiting"))
-        assertFalse(isRatingCommand("The rating is excellent"))
+        assertFalse(isRatingCommand("Questions The rating is excellent"))
     }
 
     @Test
     fun detectsClearRatingCommand() {
-        assertTrue(isClearRatingCommand("Clear rating"))
-        assertTrue(isClearRatingCommand("Clear rating."))
-        assertFalse(isClearRatingCommand("Clear raiting"))
-        assertFalse(isClearRatingCommand("Clear this rating"))
+        assertTrue(isClearRatingCommand("Questions Clear rating"))
+        assertTrue(isClearRatingCommand("Questions Clear rating."))
+        assertFalse(isClearRatingCommand("Clear rating"))
+        assertFalse(isClearRatingCommand("Questions Clear raiting"))
+        assertFalse(isClearRatingCommand("Questions Clear this rating"))
+    }
+
+    @Test
+    fun detectsRestartAndErrorCountCommandsOnlyWithQuestionsPrefix() {
+        assertTrue(isRestartQuestionsCommand("Questions Restart"))
+        assertFalse(isRestartQuestionsCommand("Restart"))
+        assertTrue(isQuestionsErrorsCommand("Questions Errors"))
+        assertFalse(isQuestionsErrorsCommand("Errors"))
     }
 
     @Test
@@ -442,11 +454,11 @@ class PhraseTest {
     }
 
     @Test
-    fun finalRecognitionCallbackPrefersPartialThenFinalAndFallsBackToSegments() {
+    fun finalRecognitionCallbackPrefersFinalThenPartialAndFallsBackToSegments() {
         val segments = listOf(arrayListOf("first"), arrayListOf("second"))
 
         assertEquals(
-            listOf(arrayListOf("partial answer")),
+            listOf(arrayListOf("final answer")),
             recognitionResultsForFinalCallback(
                 listOf("partial answer"),
                 listOf("final answer"),
@@ -454,8 +466,16 @@ class PhraseTest {
             ),
         )
         assertEquals(
-            listOf(arrayListOf("final answer")),
-            recognitionResultsForFinalCallback(emptyList(), listOf("final answer"), segments),
+            listOf(arrayListOf("QUESTIONS ERRORS")),
+            recognitionResultsForFinalCallback(
+                listOf("QUESTIONS"),
+                listOf("QUESTIONS ERRORS"),
+                segments,
+            ),
+        )
+        assertEquals(
+            listOf(arrayListOf("partial answer")),
+            recognitionResultsForFinalCallback(listOf("partial answer"), emptyList(), segments),
         )
         assertEquals(
             segments,
@@ -501,45 +521,53 @@ class PhraseTest {
 
     @Test
     fun detectsSkipQuestionCommands() {
-        assertTrue(isSkipCommand("Skip question."))
-        assertTrue(isSkipCommand("Skip"))
+        assertTrue(isSkipCommand("Questions Skip."))
+        assertTrue(isSkipCommand("Questions Skip"))
         assertFalse(isSkipCommand("Пропустить вопрос"))
         assertFalse(isSkipCommand("Пропусти вопрос"))
-        assertFalse(isSkipCommand("Skip the question"))
+        assertFalse(isSkipCommand("Skip"))
+        assertFalse(isSkipCommand("Questions Skip the question"))
     }
 
     @Test
     fun detectsNavigationToPreviousQuestions() {
-        assertEquals(PhraseNavigationCommand.PreviousPhrases(1), parsePhraseNavigationCommand("Previous question"))
-        assertEquals(PhraseNavigationCommand.PreviousPhrases(3), parsePhraseNavigationCommand("Go back three questions"))
-        assertEquals(PhraseNavigationCommand.PreviousPhrases(4), parsePhraseNavigationCommand("Go back 4 questions"))
-        assertEquals(PhraseNavigationCommand.PreviousPhrases(2), parsePhraseNavigationCommand("Previous two questions"))
-        assertEquals(null, parsePhraseNavigationCommand("Go back zero questions"))
-        assertEquals(null, parsePhraseNavigationCommand("Previous this question"))
-        assertEquals(null, parsePhraseNavigationCommand("Previous phrase"))
-        assertEquals(null, parsePhraseNavigationCommand("Назад на 4 фразы"))
+        assertEquals(PhraseNavigationCommand.PreviousPhrases(1), parsePhraseNavigationCommand("Questions Previous questions"))
+        assertEquals(PhraseNavigationCommand.PreviousPhrases(3), parsePhraseNavigationCommand("Questions Go back three questions"))
+        assertEquals(PhraseNavigationCommand.PreviousPhrases(4), parsePhraseNavigationCommand("Questions Go back 4 questions"))
+        assertEquals(PhraseNavigationCommand.PreviousPhrases(2), parsePhraseNavigationCommand("Questions Previous two questions"))
+        assertEquals(PhraseNavigationCommand.PreviousPhrases(1), parsePhraseNavigationCommand("Questions Go back one"))
+        assertEquals(PhraseNavigationCommand.NextPhrases(3), parsePhraseNavigationCommand("Questions Skip three questions"))
+        assertEquals(null, parsePhraseNavigationCommand("Go back three questions"))
+        assertEquals(null, parsePhraseNavigationCommand("Questions Go back zero questions"))
+        assertEquals(null, parsePhraseNavigationCommand("Questions Previous this question"))
+        assertEquals(null, parsePhraseNavigationCommand("Questions Previous three question"))
+        assertEquals(null, parsePhraseNavigationCommand("Questions Previous phrase"))
+        assertEquals(null, parsePhraseNavigationCommand("Questions Назад на 4 фразы"))
     }
 
     @Test
     fun detectsNavigationToFirstQuestion() {
-        assertEquals(PhraseNavigationCommand.FirstPhrase, parsePhraseNavigationCommand("First question"))
-        assertEquals(PhraseNavigationCommand.FirstPhrase, parsePhraseNavigationCommand("Start from the beginning"))
-        assertEquals(null, parsePhraseNavigationCommand("First phrase"))
+        assertEquals(PhraseNavigationCommand.FirstPhrase, parsePhraseNavigationCommand("Questions First"))
+        assertEquals(PhraseNavigationCommand.FirstPhrase, parsePhraseNavigationCommand("Questions Start from the beginning"))
+        assertEquals(null, parsePhraseNavigationCommand("First"))
+        assertEquals(null, parsePhraseNavigationCommand("Questions First question"))
     }
 
     @Test
     fun detectsGermanCommandsForTheSelectedStudyLanguage() {
-        assertTrue(isStartPhrasesCommand("Phrasen starten", "DE"))
-        assertTrue(isRepeatCommand("Frage wiederholen", "DE"))
-        assertTrue(isSkipCommand("Frage überspringen", "DE"))
+        assertTrue(isStartPhrasesCommand("Questions Phrasen starten", "DE"))
+        assertTrue(isRepeatCommand("Questions Frage wiederholen", "DE"))
+        assertTrue(isSkipCommand("Questions Frage überspringen", "DE"))
+        assertTrue(isRestartQuestionsCommand("Questions Neu starten", "DE"))
+        assertTrue(isQuestionsErrorsCommand("Questions Fehler", "DE"))
         assertEquals(
             PhraseNavigationCommand.FirstPhrase,
-            parsePhraseNavigationCommand("Erste Frage", "DE"),
+            parsePhraseNavigationCommand("Questions Von Anfang an", "DE"),
         )
         assertEquals(
             PhraseNavigationCommand.PreviousPhrases(3),
-            parsePhraseNavigationCommand("Gehe zurück drei Fragen", "DE"),
+            parsePhraseNavigationCommand("Questions Gehe zurück drei Fragen", "DE"),
         )
-        assertFalse(isSkipCommand("Skip question", "DE"))
+        assertFalse(isSkipCommand("Frage überspringen", "DE"))
     }
 }
