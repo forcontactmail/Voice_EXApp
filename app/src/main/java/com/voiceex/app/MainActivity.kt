@@ -563,7 +563,11 @@ class MainActivity : androidx.activity.ComponentActivity() {
         }
         return try {
             speechRecognizer = if (useOnDevice) {
-                SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+                } else {
+                    return false
+                }
             } else {
                 SpeechRecognizer.createSpeechRecognizer(this)
             }
