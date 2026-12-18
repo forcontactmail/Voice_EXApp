@@ -23,14 +23,6 @@ internal data class AcousticWaveform(
     val area: Double,
 )
 
-internal data class AlignedAcousticWaveform(
-    val amplitudes: DoubleArray,
-    val durationSeconds: Double,
-    val timeScale: Double,
-    val amplitudeScale: Double,
-    val area: Double,
-)
-
 internal object AcousticMatcher {
     private const val TARGET_SAMPLE_RATE = 16_000
     private const val FRAME_SIZE = 400
@@ -50,7 +42,7 @@ internal object AcousticMatcher {
     }
 
     fun waveform(audio: PcmAudio): AcousticWaveform {
-        val samples = resampleAndTrim(audio)
+        val samples = resampleAndTrim(audio, leadingAndTrailingPaddingSamples = 0)
         val frameCount = (samples.size + WAVEFORM_FRAME_SIZE - 1) / WAVEFORM_FRAME_SIZE
         val amplitudes = DoubleArray(frameCount) { frame ->
             val start = frame * WAVEFORM_FRAME_SIZE
@@ -65,29 +57,6 @@ internal object AcousticMatcher {
             amplitudes[frame] * frameSamples / TARGET_SAMPLE_RATE
         }
         return AcousticWaveform(amplitudes, durationSeconds, area)
-    }
-
-    fun alignWaveformToReference(
-        reference: AcousticWaveform,
-        comparison: AcousticWaveform,
-    ): AlignedAcousticWaveform {
-        require(reference.area.isFinite() && comparison.area.isFinite()) {
-            "Cannot align waveforms with invalid area."
-        }
-        require(reference.area > 0.0 && comparison.area > 0.0 &&
-            reference.durationSeconds > 0.0 && comparison.durationSeconds > 0.0
-        ) {
-            "Cannot align waveforms with zero area or duration."
-        }
-        val timeScale = reference.durationSeconds / comparison.durationSeconds
-        val amplitudeScale = reference.area / (comparison.area * timeScale)
-        return AlignedAcousticWaveform(
-            amplitudes = DoubleArray(comparison.amplitudes.size) { comparison.amplitudes[it] * amplitudeScale },
-            durationSeconds = reference.durationSeconds,
-            timeScale = timeScale,
-            amplitudeScale = amplitudeScale,
-            area = comparison.area * timeScale * amplitudeScale,
-        )
     }
 
     fun errorScore(distance: Double): Double {
@@ -190,7 +159,11 @@ internal object AcousticMatcher {
         return PcmAudio(sampleRate, samples)
     }
 
-    private fun resampleAndTrim(audio: PcmAudio): DoubleArray {
+    private fun resampleAndTrim(
+        audio: PcmAudio,
+        leadingAndTrailingPaddingSamples: Int = TARGET_SAMPLE_RATE / 20,
+    ): DoubleArray {
+        require(leadingAndTrailingPaddingSamples >= 0)
         require(audio.sampleRate > 0 && audio.samples.isNotEmpty())
         val resampled = if (audio.sampleRate == TARGET_SAMPLE_RATE) {
             DoubleArray(audio.samples.size) { audio.samples[it].toDouble() / Short.MAX_VALUE }
@@ -212,9 +185,8 @@ internal object AcousticMatcher {
         var start = resampled.indexOfFirst { kotlin.math.abs(it) >= threshold }
         var end = resampled.indexOfLast { kotlin.math.abs(it) >= threshold } + 1
         if (start < 0 || end <= start) return resampled
-        val padding = TARGET_SAMPLE_RATE / 20
-        start = (start - padding).coerceAtLeast(0)
-        end = (end + padding).coerceAtMost(resampled.size)
+        start = (start - leadingAndTrailingPaddingSamples).coerceAtLeast(0)
+        end = (end + leadingAndTrailingPaddingSamples).coerceAtMost(resampled.size)
         return resampled.copyOfRange(start, end)
     }
 

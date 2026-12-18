@@ -4113,13 +4113,13 @@ private fun AcousticWaveformDialog(
 ) {
     val referenceWaveform = remember(referenceAudio) { AcousticMatcher.waveform(referenceAudio) }
     val comparisonWaveform = remember(comparisonAudio) { AcousticMatcher.waveform(comparisonAudio) }
-    val alignedComparison = remember(referenceWaveform, comparisonWaveform) {
-        AcousticMatcher.alignWaveformToReference(referenceWaveform, comparisonWaveform)
-    }
-    val horizontalRange = referenceWaveform.durationSeconds.coerceAtLeast(1e-6)
+    val horizontalRange = maxOf(
+        referenceWaveform.durationSeconds,
+        comparisonWaveform.durationSeconds,
+    ).coerceAtLeast(1e-6)
     val maxAmplitude = maxOf(
         referenceWaveform.amplitudes.maxOrNull() ?: 0.0,
-        alignedComparison.amplitudes.maxOrNull() ?: 0.0,
+        comparisonWaveform.amplitudes.maxOrNull() ?: 0.0,
     ).coerceAtLeast(1e-9)
     val referenceColor = Color(0xFF1976D2)
     val comparisonColor = Color(0xFFD84343)
@@ -4180,7 +4180,7 @@ private fun AcousticWaveformDialog(
                     }
 
                     drawWaveform(referenceWaveform.amplitudes, referenceWaveform.durationSeconds, referenceColor)
-                    drawWaveform(alignedComparison.amplitudes, alignedComparison.durationSeconds, comparisonColor)
+                    drawWaveform(comparisonWaveform.amplitudes, comparisonWaveform.durationSeconds, comparisonColor)
                 }
                 Text(
                     "Общие оси: 0–${"%.2f".format(Locale.US, horizontalRange)} с; амплитуда RMS",
@@ -4188,17 +4188,13 @@ private fun AcousticWaveformDialog(
                     fontSize = 11.sp,
                 )
                 Text(
-                    "Запись: ${"%.3f".format(Locale.US, comparisonWaveform.durationSeconds)} с → " +
-                        "время ×${"%.3f".format(Locale.US, alignedComparison.timeScale)}; " +
-                        "амплитуда ×${"%.3f".format(Locale.US, alignedComparison.amplitudeScale)} → " +
-                        "${"%.3f".format(Locale.US, alignedComparison.durationSeconds)} с " +
-                        "(эталон: ${"%.3f".format(Locale.US, referenceWaveform.durationSeconds)} с)",
+                    "Начало записи совмещено с началом произнесения. Длительности и амплитуды не масштабируются.",
                     color = Ink,
                     fontSize = 12.sp,
                 )
                 Text(
                     "Площадь 1: ${"%.4f".format(Locale.US, referenceWaveform.area)} · " +
-                        "площадь 2 после подгонки: ${"%.4f".format(Locale.US, alignedComparison.area)}",
+                        "площадь 2: ${"%.4f".format(Locale.US, comparisonWaveform.area)}",
                     color = Muted,
                     fontSize = 11.sp,
                 )

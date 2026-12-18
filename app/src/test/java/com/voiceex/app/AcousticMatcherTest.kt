@@ -43,46 +43,27 @@ class AcousticMatcherTest {
     }
 
     @Test
-    fun alignedWaveformExpandsShorterAudioAndMatchesAmplitudeArea() {
-        val reference = AcousticMatcher.waveform(
-            PcmAudio(16_000, voicedSignal(intArrayOf(320), durationSeconds = 2)),
-        )
-        val spoken = AcousticMatcher.waveform(
-            PcmAudio(16_000, voicedSignal(intArrayOf(320), durationSeconds = 1, amplitude = 6_000)),
-        )
+    fun waveformStartsAtSpeechOnsetInsteadOfRecordingStart() {
+        val speech = voicedSignal(intArrayOf(320), durationSeconds = 1)
+        val recording = ShortArray(8_000 + speech.size)
+        speech.copyInto(recording, destinationOffset = 8_000)
 
-        val aligned = AcousticMatcher.alignWaveformToReference(reference, spoken)
+        val waveform = AcousticMatcher.waveform(PcmAudio(16_000, recording))
 
-        assertTrue("Expected time stretch, got ${aligned.timeScale}", aligned.timeScale > 1.5)
-        assertEquals(reference.durationSeconds, aligned.durationSeconds, 0.000001)
-        assertTrue("Expected amplitude normalization, got ${aligned.amplitudeScale}", aligned.amplitudeScale > 1.5)
-        assertEquals(
-            reference.amplitudes.maxOrNull()!!,
-            aligned.amplitudes.maxOrNull()!!,
-            0.000001,
-        )
-        assertEquals(reference.area, aligned.area, 0.000001)
+        assertEquals(1.0, waveform.durationSeconds, 0.02)
+        assertTrue(waveform.amplitudes.first() > 0.0)
     }
 
     @Test
-    fun alignedWaveformCompressesLongerAudioAndMatchesAmplitudeArea() {
-        val reference = AcousticMatcher.waveform(
+    fun waveformPreservesNaturalDurationAfterOnsetTrimming() {
+        val short = AcousticMatcher.waveform(
             PcmAudio(16_000, voicedSignal(intArrayOf(320), durationSeconds = 1)),
         )
-        val spoken = AcousticMatcher.waveform(
+        val long = AcousticMatcher.waveform(
             PcmAudio(16_000, voicedSignal(intArrayOf(320), durationSeconds = 2)),
         )
 
-        val aligned = AcousticMatcher.alignWaveformToReference(reference, spoken)
-
-        assertTrue("Expected time compression, got ${aligned.timeScale}", aligned.timeScale < 0.75)
-        assertEquals(reference.durationSeconds, aligned.durationSeconds, 0.000001)
-        assertEquals(
-            reference.amplitudes.maxOrNull()!!,
-            aligned.amplitudes.maxOrNull()!!,
-            0.000001,
-        )
-        assertEquals(reference.area, aligned.area, 0.000001)
+        assertEquals(2.0, long.durationSeconds / short.durationSeconds, 0.02)
     }
 
     @Test
@@ -118,16 +99,12 @@ class AcousticMatcherTest {
         assertFalse(AcousticMatcher.isMatch(0.01, 0))
     }
 
-    private fun voicedSignal(
-        frequencies: IntArray,
-        durationSeconds: Int = 1,
-        amplitude: Int = 12_000,
-    ): ShortArray {
+    private fun voicedSignal(frequencies: IntArray, durationSeconds: Int = 1): ShortArray {
         val sampleCount = 16_000 * durationSeconds
         val segmentSize = sampleCount / frequencies.size
         return ShortArray(sampleCount) { index ->
             val frequency = frequencies[(index / segmentSize).coerceAtMost(frequencies.lastIndex)]
-            (sin(2.0 * PI * frequency * index / 16_000) * amplitude).toInt().toShort()
+            (sin(2.0 * PI * frequency * index / 16_000) * 12_000).toInt().toShort()
         }
     }
 }
