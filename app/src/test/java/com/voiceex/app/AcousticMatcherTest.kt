@@ -24,6 +24,15 @@ class AcousticMatcherTest {
     }
 
     @Test
+    fun steadyDifferentFrequenciesRetainTheirSpectralDifference() {
+        val first = PcmAudio(16_000, voicedSignal(intArrayOf(320)))
+        val second = PcmAudio(16_000, voicedSignal(intArrayOf(620)))
+
+        val distance = AcousticMatcher.distance(first, second)
+        assertTrue(distance > 0.05)
+    }
+
+    @Test
     fun toleranceAppliesToScaledErrorScore() {
         assertEquals(9.3, AcousticMatcher.errorScore(0.93), 0.000001)
         assertEquals(10.2, AcousticMatcher.errorScore(1.02), 0.000001)

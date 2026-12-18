@@ -28,6 +28,8 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -82,9 +84,11 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
@@ -814,7 +818,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     copy(
                         acousticTestEnabled = false,
                         acousticTestStatus = if (uiState.acousticCalibrationEnabled) {
-                            "${if (matched) "TTS references are acoustically close." else "TTS references differ acoustically."} " +
+                            "${if (matched) "TTS audio match" else "TTS audio difference"}: " +
+                                "\"$referenceWord\" vs \"$comparisonWord\". " +
                                 "Sound error ${"%.1f".format(Locale.US, errorScore)} / tolerance $acousticTolerance."
                         } else {
                             "${if (matched) "Recognized acoustically." else "Not recognized acoustically."} " +
@@ -3070,6 +3075,7 @@ private fun VoicePracticeScreen(
     var reportsOpen by remember { mutableStateOf(false) }
     var selectedWordReport by remember { mutableStateOf<WordCefrReport?>(null) }
     var restoreConfirmationOpen by remember { mutableStateOf(false) }
+    val focusManager = LocalFocusManager.current
     var acousticReferenceWord by remember { mutableStateOf("") }
     var acousticComparisonWord by remember { mutableStateOf("") }
     val selectedDictionaryPaths = selectedAssetPaths(state.assetHierarchy).sorted()
@@ -3385,9 +3391,9 @@ private fun VoicePracticeScreen(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Column(modifier = Modifier.weight(1f)) {
-                            Text("Voice calibration", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
+                            Text("Compare two TTS pronunciations", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "On: compare TTS audio for both words. Off: compare your microphone recording with the first TTS word.",
+                                "On: synthesize both words and compare their audio. Off: compare a microphone recording with the first TTS word.",
                                 color = Muted,
                                 fontSize = 11.sp,
                                 lineHeight = 16.sp,
@@ -3422,6 +3428,17 @@ private fun VoicePracticeScreen(
                                 modifier = Modifier.weight(1f),
                                 label = { Text("Comparison word") },
                                 singleLine = true,
+                                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                                keyboardActions = KeyboardActions(
+                                    onDone = {
+                                        focusManager.clearFocus()
+                                        onAcousticCalibrationChange(
+                                            true,
+                                            acousticReferenceWord,
+                                            acousticComparisonWord,
+                                        )
+                                    },
+                                ),
                             )
                         }
                     }
@@ -3459,9 +3476,9 @@ private fun VoicePracticeScreen(
                             state.acousticTestStatus,
                             color = when {
                                 state.acousticTestStatus.startsWith("Recognized acoustically") ||
-                                    state.acousticTestStatus.startsWith("TTS references are acoustically close") -> GreenDark
+                                    state.acousticTestStatus.startsWith("TTS audio match") -> GreenDark
                                 state.acousticTestStatus.startsWith("Not recognized acoustically") ||
-                                    state.acousticTestStatus.startsWith("TTS references differ acoustically") ||
+                                    state.acousticTestStatus.startsWith("TTS audio difference") ||
                                     state.acousticTestStatus.startsWith("Sound comparison failed") -> Coral
                                 else -> Muted
                             },

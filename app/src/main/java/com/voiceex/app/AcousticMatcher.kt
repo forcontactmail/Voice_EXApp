@@ -171,17 +171,7 @@ internal object AcousticMatcher {
             }
             offset += FRAME_STEP
         }
-        normalizeFeatures(frames)
         return frames
-    }
-
-    private fun normalizeFeatures(frames: List<DoubleArray>) {
-        for (coefficient in 1 until CEPSTRAL_COUNT) {
-            val mean = frames.sumOf { it[coefficient] } / frames.size
-            val variance = frames.sumOf { (it[coefficient] - mean).pow(2) } / frames.size
-            val scale = sqrt(variance).coerceAtLeast(1e-4)
-            frames.forEach { frame -> frame[coefficient] = (frame[coefficient] - mean) / scale }
-        }
     }
 
     private fun frameDistance(first: DoubleArray, second: DoubleArray): Double {
