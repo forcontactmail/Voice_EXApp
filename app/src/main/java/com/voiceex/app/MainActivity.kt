@@ -250,7 +250,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
     private var textToSpeech: TextToSpeech? = null
     private var acousticVoiceMatcher: AcousticVoiceMatcher? = null
     private var microphonePermissionPurpose = MicrophonePermissionPurpose.PRACTICE
-    private var pendingAcousticTestWords: Pair<String, String>? = null
+    private var pendingAcousticTestWord: String? = null
     private var textToSpeechReady = false
     private var textToSpeechInitializationFailed = false
     private var pendingSpeech: PendingSpeech? = null
@@ -289,7 +289,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
             MicrophonePermissionPurpose.ACOUSTIC_TEST -> {
                 microphonePermissionPurpose = MicrophonePermissionPurpose.PRACTICE
                 if (granted && uiState.acousticTestEnabled) {
-                    pendingAcousticTestWords?.let { runAcousticTest(it.first, it.second) }
+                    pendingAcousticTestWord?.let(::runAcousticTest)
                 } else if (!granted && uiState.acousticTestEnabled) {
                     updateState {
                         copy(
@@ -716,10 +716,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
         updateState { copy(acousticTolerance = bounded) }
     }
 
-    private fun setAcousticTest(enabled: Boolean, referenceWord: String, comparisonWord: String) {
+    private fun setAcousticTest(enabled: Boolean, referenceWord: String) {
         if (!enabled) {
             acousticVoiceMatcher?.cancel()
-            pendingAcousticTestWords = null
+            pendingAcousticTestWord = null
             updateState { copy(acousticTestEnabled = false, acousticTestStatus = "") }
             return
         }
@@ -732,33 +732,33 @@ class MainActivity : androidx.activity.ComponentActivity() {
             }
             return
         }
-        if (referenceWord.isBlank() || comparisonWord.isBlank()) {
+        if (referenceWord.isBlank()) {
             updateState {
                 copy(
                     acousticTestEnabled = false,
-                    acousticTestStatus = "Enter both words before starting the sound comparison test.",
+                    acousticTestStatus = "Enter a reference word before starting the sound comparison test.",
                 )
             }
             return
         }
         updateState { copy(acousticTestEnabled = true) }
-        pendingAcousticTestWords = referenceWord.trim() to comparisonWord.trim()
+        pendingAcousticTestWord = referenceWord.trim()
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED) {
             microphonePermissionPurpose = MicrophonePermissionPurpose.ACOUSTIC_TEST
             microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
             return
         }
-        runAcousticTest(referenceWord.trim(), comparisonWord.trim())
+        runAcousticTest(referenceWord.trim())
     }
 
-    private fun runAcousticTest(referenceWord: String, comparisonWord: String) {
+    private fun runAcousticTest(referenceWord: String) {
         val language = uiState.currentAnswerRecognitionLanguage
         val voiceCode = Locale.forLanguageTag(language).language.uppercase(Locale.US)
         val selectedVoice = uiState.selectedVoicesByLanguage[voiceCode]
             ?: if (voiceCode == "RU") uiState.selectedRussianVoice else uiState.selectedEnglishVoice
-        updateState { copy(acousticTestStatus = "Preparing both sound references...") }
+        updateState { copy(acousticTestStatus = "Preparing the reference sound...") }
         getAcousticVoiceMatcher().compare(
-            listOf(referenceWord, comparisonWord),
+            listOf(referenceWord),
             language,
             selectedVoice,
             onReadyToRecord = {
@@ -768,15 +768,15 @@ class MainActivity : androidx.activity.ComponentActivity() {
             },
         ) { result ->
             result.onSuccess { comparison ->
-                val targetDistance = comparison.distances[0]
-                val secondDistance = comparison.distances[1]
-                val matched = AcousticMatcher.isMatch(targetDistance, uiState.acousticTolerance)
+                val distance = comparison.distances.single()
+                val matched = AcousticMatcher.isMatch(distance, uiState.acousticTolerance)
+                val maximumDistance = AcousticMatcher.maximumDistance(uiState.acousticTolerance)
                 updateState {
                     copy(
                         acousticTestEnabled = false,
                         acousticTestStatus = "${if (matched) "Recognized acoustically." else "Not recognized acoustically."} " +
-                            "Difference from “$referenceWord”: ${"%.2f".format(Locale.US, targetDistance)}; " +
-                            "from “$comparisonWord”: ${"%.2f".format(Locale.US, secondDistance)}.",
+                            "Distance ${"%.2f".format(Locale.US, distance)}; limit at tolerance " +
+                            "${uiState.acousticTolerance} is ${"%.2f".format(Locale.US, maximumDistance)}.",
                     )
                 }
             }.onFailure { error ->
@@ -2467,8 +2467,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     }
                 }
             }
+            val soundDistance = acousticDistance ?: 0.0
+            val soundLimit = AcousticMatcher.maximumDistance(uiState.acousticTolerance)
             val recognized = if (acousticMatch != null) {
-                "Sound difference: ${"%.2f".format(Locale.US, acousticDistance ?: 0.0)}"
+                "Distance ${"%.2f".format(Locale.US, soundDistance)}; limit ${"%.2f".format(Locale.US, soundLimit)}"
             } else {
                 formatRecognizedAnswer(recognizedError.toString())
             }
@@ -2476,7 +2478,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 copy(
                     reveal = AnswerReveal(recognized, phrase.acceptedTranslations.joinToString(" / ")),
                     feedback = if (acousticMatch != null) {
-                        "Incorrect sound match. Difference: ${"%.2f".format(Locale.US, acousticDistance ?: 0.0)}."
+                        "Incorrect: sound distance ${"%.2f".format(Locale.US, soundDistance)} exceeds limit " +
+                            "${"%.2f".format(Locale.US, soundLimit)} at tolerance $acousticTolerance."
                     } else {
                         "Incorrect. Listen to the recognized answer and the correct translation, then try again."
                     },
@@ -2974,7 +2977,7 @@ private fun VoicePracticeScreen(
     onRecognitionSilenceChange: (Int) -> Unit,
     onAcousticModeChange: (Boolean) -> Unit,
     onAcousticToleranceChange: (Int) -> Unit,
-    onAcousticTestChange: (Boolean, String, String) -> Unit,
+    onAcousticTestChange: (Boolean, String) -> Unit,
     onMistakeRepetitionsChange: (Int) -> Unit,
     onMistakeThresholdChange: (Int) -> Unit,
     onOpenHistory: () -> Unit,
@@ -3305,7 +3308,9 @@ private fun VoicePracticeScreen(
                         steps = 9,
                     )
                     Text(
-                        "0 requires an exact sound match; 10 allows the greatest difference.",
+                        "Lower distance means closer sound. Pass limit at ${state.acousticTolerance}: " +
+                            String.format(Locale.US, "%.2f", AcousticMatcher.maximumDistance(state.acousticTolerance)) +
+                            " (result must be at or below this value; 0 is strictest, 10 most permissive).",
                         color = Muted,
                         fontSize = 11.sp,
                         lineHeight = 16.sp,
@@ -3321,13 +3326,15 @@ private fun VoicePracticeScreen(
                             label = { Text("Reference word") },
                             singleLine = true,
                         )
-                        OutlinedTextField(
-                            value = acousticComparisonWord,
-                            onValueChange = { acousticComparisonWord = it },
-                            modifier = Modifier.weight(1f),
-                            label = { Text("Comparison word") },
-                            singleLine = true,
-                        )
+                        if (!state.acousticTestEnabled) {
+                            OutlinedTextField(
+                                value = acousticComparisonWord,
+                                onValueChange = { acousticComparisonWord = it },
+                                modifier = Modifier.weight(1f),
+                                label = { Text("Comparison word") },
+                                singleLine = true,
+                            )
+                        }
                     }
                     Text(
                         "Words that are homophones (for example, cite/site) sound alike and cannot be distinguished by audio alone.",
@@ -3343,7 +3350,7 @@ private fun VoicePracticeScreen(
                         Column(modifier = Modifier.weight(1f)) {
                             Text("Test acoustic recognition", color = Ink, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
                             Text(
-                                "Say the reference word once; compare the recording with both sound references.",
+                                "Say the reference word once. During the test, only the reference word is used; the second field is hidden.",
                                 color = Muted,
                                 fontSize = 11.sp,
                                 lineHeight = 16.sp,
@@ -3352,7 +3359,7 @@ private fun VoicePracticeScreen(
                         Switch(
                             checked = state.acousticTestEnabled,
                             onCheckedChange = {
-                                onAcousticTestChange(it, acousticReferenceWord, acousticComparisonWord)
+                                onAcousticTestChange(it, acousticReferenceWord)
                             },
                         )
                     }

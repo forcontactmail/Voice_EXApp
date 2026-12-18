@@ -49,11 +49,13 @@ internal object AcousticMatcher {
         return (costs[rows][columns] / (rows + columns)).coerceAtLeast(0.0)
     }
 
-    fun isMatch(distance: Double, tolerance: Int): Boolean {
+    fun maximumDistance(tolerance: Int): Double {
         require(tolerance in 0..10)
-        val maximumDistance = tolerance * 0.16
-        return distance <= maximumDistance
+        return tolerance * 0.22
     }
+
+    fun isMatch(distance: Double, tolerance: Int): Boolean =
+        distance <= maximumDistance(tolerance)
 
     fun readWav(bytes: ByteArray): PcmAudio {
         require(bytes.size >= 44 && ascii(bytes, 0, 4) == "RIFF" && ascii(bytes, 8, 4) == "WAVE") {

@@ -1,6 +1,7 @@
 package com.voiceex.app
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.PI
@@ -20,6 +21,14 @@ class AcousticMatcherTest {
         val second = PcmAudio(16_000, voicedSignal(intArrayOf(620, 320, 410)))
 
         assertTrue(AcousticMatcher.distance(first, second) > 0.05)
+    }
+
+    @Test
+    fun toleranceSetsTheMaximumAcceptedDistance() {
+        assertEquals(1.1, AcousticMatcher.maximumDistance(5), 0.000001)
+        assertTrue(AcousticMatcher.isMatch(1.03, 5))
+        assertFalse(AcousticMatcher.isMatch(1.11, 5))
+        assertFalse(AcousticMatcher.isMatch(0.01, 0))
     }
 
     private fun voicedSignal(frequencies: IntArray): ShortArray {
