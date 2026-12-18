@@ -4613,7 +4613,8 @@ internal fun recognitionResultsForFinalCallback(
     finalAlternatives: List<String>,
     recognizedSegments: List<ArrayList<String>>,
 ): List<ArrayList<String>> {
-    val alternatives = partialAlternatives.filter { it.isNotBlank() }.ifEmpty { finalAlternatives.filter { it.isNotBlank() } }
+    val alternatives = finalAlternatives.filter { it.isNotBlank() }
+        .ifEmpty { partialAlternatives.filter { it.isNotBlank() } }
     return if (alternatives.isNotEmpty()) {
         listOf(ArrayList(alternatives))
     } else {

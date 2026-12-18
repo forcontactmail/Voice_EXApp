@@ -398,8 +398,6 @@ class PhraseTest {
         assertTrue(isRestartQuestionsCommand("Questions Restart"))
         assertFalse(isRestartQuestionsCommand("Restart"))
         assertTrue(isQuestionsErrorsCommand("Questions Errors"))
-        assertTrue(isQuestionsErrorsCommand("Questions Error"))
-        assertTrue(isQuestionsErrorsCommand("Questions Error Count"))
         assertFalse(isQuestionsErrorsCommand("Errors"))
     }
 
@@ -456,11 +454,11 @@ class PhraseTest {
     }
 
     @Test
-    fun finalRecognitionCallbackPrefersPartialThenFinalAndFallsBackToSegments() {
+    fun finalRecognitionCallbackPrefersFinalThenPartialAndFallsBackToSegments() {
         val segments = listOf(arrayListOf("first"), arrayListOf("second"))
 
         assertEquals(
-            listOf(arrayListOf("partial answer")),
+            listOf(arrayListOf("final answer")),
             recognitionResultsForFinalCallback(
                 listOf("partial answer"),
                 listOf("final answer"),
@@ -468,8 +466,16 @@ class PhraseTest {
             ),
         )
         assertEquals(
-            listOf(arrayListOf("final answer")),
-            recognitionResultsForFinalCallback(emptyList(), listOf("final answer"), segments),
+            listOf(arrayListOf("QUESTIONS ERRORS")),
+            recognitionResultsForFinalCallback(
+                listOf("QUESTIONS"),
+                listOf("QUESTIONS ERRORS"),
+                segments,
+            ),
+        )
+        assertEquals(
+            listOf(arrayListOf("partial answer")),
+            recognitionResultsForFinalCallback(listOf("partial answer"), emptyList(), segments),
         )
         assertEquals(
             segments,
@@ -553,9 +559,7 @@ class PhraseTest {
         assertTrue(isRepeatCommand("Questions Frage wiederholen", "DE"))
         assertTrue(isSkipCommand("Questions Frage überspringen", "DE"))
         assertTrue(isRestartQuestionsCommand("Questions Neu starten", "DE"))
-        assertTrue(isRestartQuestionsCommand("Questions Restart", "DE"))
         assertTrue(isQuestionsErrorsCommand("Questions Fehler", "DE"))
-        assertTrue(isQuestionsErrorsCommand("Questions Errors", "DE"))
         assertEquals(
             PhraseNavigationCommand.FirstPhrase,
             parsePhraseNavigationCommand("Questions Von Anfang an", "DE"),
