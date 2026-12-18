@@ -44,14 +44,41 @@ class AcousticMatcherTest {
 
     @Test
     fun waveformStartsAtSpeechOnsetInsteadOfRecordingStart() {
+        val noiseSignal = voicedSignal(intArrayOf(320))
+        val backgroundNoise = ShortArray(8_000) {
+            (noiseSignal[it] * 0.04).toInt().toShort()
+        }
         val speech = voicedSignal(intArrayOf(320), durationSeconds = 1)
         val recording = ShortArray(8_000 + speech.size)
+        backgroundNoise.copyInto(recording)
         speech.copyInto(recording, destinationOffset = 8_000)
 
         val waveform = AcousticMatcher.waveform(PcmAudio(16_000, recording))
 
         assertEquals(1.0, waveform.durationSeconds, 0.02)
+        assertEquals(0.01, waveform.frameDurationSeconds, 0.000001)
         assertTrue(waveform.amplitudes.first() > 0.0)
+    }
+
+    @Test
+    fun amplitudeAlignmentMatchesMeanRmsWithoutChangingDuration() {
+        val reference = AcousticMatcher.waveform(
+            PcmAudio(16_000, voicedSignal(intArrayOf(320, 620, 410))),
+        )
+        val quietSamples = voicedSignal(intArrayOf(320, 620, 410)).map {
+            (it * 0.25).toInt().toShort()
+        }.toShortArray()
+        val comparison = AcousticMatcher.waveform(PcmAudio(16_000, quietSamples))
+
+        val aligned = AcousticMatcher.alignWaveformAmplitude(reference, comparison)
+
+        assertEquals(comparison.durationSeconds, aligned.durationSeconds, 0.000001)
+        assertEquals(
+            reference.area / reference.durationSeconds,
+            aligned.area / aligned.durationSeconds,
+            0.0001,
+        )
+        assertEquals(4.0, aligned.amplitudeScale, 0.1)
     }
 
     @Test

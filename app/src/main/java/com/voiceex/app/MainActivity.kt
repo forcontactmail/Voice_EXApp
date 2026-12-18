@@ -4099,13 +4099,16 @@ private fun AcousticWaveformDialog(
 ) {
     val referenceWaveform = remember(referenceAudio) { AcousticMatcher.waveform(referenceAudio) }
     val comparisonWaveform = remember(comparisonAudio) { AcousticMatcher.waveform(comparisonAudio) }
+    val alignedComparison = remember(referenceWaveform, comparisonWaveform) {
+        AcousticMatcher.alignWaveformAmplitude(referenceWaveform, comparisonWaveform)
+    }
     val horizontalRange = maxOf(
         referenceWaveform.durationSeconds,
-        comparisonWaveform.durationSeconds,
+        alignedComparison.durationSeconds,
     ).coerceAtLeast(1e-6)
     val maxAmplitude = maxOf(
         referenceWaveform.amplitudes.maxOrNull() ?: 0.0,
-        comparisonWaveform.amplitudes.maxOrNull() ?: 0.0,
+        alignedComparison.amplitudes.maxOrNull() ?: 0.0,
     ).coerceAtLeast(1e-9)
     val referenceColor = Color(0xFF1976D2)
     val comparisonColor = Color(0xFFD84343)
@@ -4149,10 +4152,14 @@ private fun AcousticWaveformDialog(
                     drawLine(Ink, Offset(left, top), Offset(left, bottom), strokeWidth = 1.5.dp.toPx())
                     drawLine(Ink, Offset(left, bottom), Offset(right, bottom), strokeWidth = 1.5.dp.toPx())
 
-                    fun drawWaveform(values: DoubleArray, durationSeconds: Double, color: Color) {
+                    fun drawWaveform(
+                        values: DoubleArray,
+                        frameDurationSeconds: Double,
+                        color: Color,
+                    ) {
                         val path = Path()
                         values.forEachIndexed { index, value ->
-                            val timeSeconds = durationSeconds * index / values.lastIndex.coerceAtLeast(1)
+                            val timeSeconds = frameDurationSeconds * index
                             val x = left + (right - left) * (timeSeconds / horizontalRange).toFloat()
                             val relativeMagnitude = (value / maxAmplitude).toFloat().coerceIn(0f, 1f)
                             val y = bottom - (bottom - top) * relativeMagnitude
@@ -4165,8 +4172,16 @@ private fun AcousticWaveformDialog(
                         )
                     }
 
-                    drawWaveform(referenceWaveform.amplitudes, referenceWaveform.durationSeconds, referenceColor)
-                    drawWaveform(comparisonWaveform.amplitudes, comparisonWaveform.durationSeconds, comparisonColor)
+                    drawWaveform(
+                        referenceWaveform.amplitudes,
+                        referenceWaveform.frameDurationSeconds,
+                        referenceColor,
+                    )
+                    drawWaveform(
+                        alignedComparison.amplitudes,
+                        alignedComparison.frameDurationSeconds,
+                        comparisonColor,
+                    )
                 }
                 Text(
                     "Общие оси: 0–${"%.2f".format(Locale.US, horizontalRange)} с; амплитуда RMS",
@@ -4174,13 +4189,14 @@ private fun AcousticWaveformDialog(
                     fontSize = 11.sp,
                 )
                 Text(
-                    "Начало записи совмещено с началом произнесения. Длительности и амплитуды не масштабируются.",
+                    "Начало каждой огибающей — начало произнесения. Длительность записи не меняется; " +
+                        "амплитуда совмещена по средней RMS эталона (×${"%.3f".format(Locale.US, alignedComparison.amplitudeScale)}).",
                     color = Ink,
                     fontSize = 12.sp,
                 )
                 Text(
                     "Площадь 1: ${"%.4f".format(Locale.US, referenceWaveform.area)} · " +
-                        "площадь 2: ${"%.4f".format(Locale.US, comparisonWaveform.area)}",
+                        "площадь 2 после выравнивания: ${"%.4f".format(Locale.US, alignedComparison.area)}",
                     color = Muted,
                     fontSize = 11.sp,
                 )

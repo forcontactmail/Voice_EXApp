@@ -21,6 +21,15 @@ internal data class AcousticWaveform(
     val amplitudes: DoubleArray,
     val durationSeconds: Double,
     val area: Double,
+    val frameDurationSeconds: Double,
+)
+
+internal data class AmplitudeAlignedWaveform(
+    val amplitudes: DoubleArray,
+    val durationSeconds: Double,
+    val area: Double,
+    val amplitudeScale: Double,
+    val frameDurationSeconds: Double,
 )
 
 internal object AcousticMatcher {
@@ -42,7 +51,7 @@ internal object AcousticMatcher {
     }
 
     fun waveform(audio: PcmAudio): AcousticWaveform {
-        val samples = resampleAndTrim(audio, leadingAndTrailingPaddingSamples = 0)
+        val samples = trimWaveformSilence(resample(audio))
         val frameCount = (samples.size + WAVEFORM_FRAME_SIZE - 1) / WAVEFORM_FRAME_SIZE
         val amplitudes = DoubleArray(frameCount) { frame ->
             val start = frame * WAVEFORM_FRAME_SIZE
@@ -56,7 +65,38 @@ internal object AcousticMatcher {
             val frameSamples = minOf(WAVEFORM_FRAME_SIZE, samples.size - frame * WAVEFORM_FRAME_SIZE)
             amplitudes[frame] * frameSamples / TARGET_SAMPLE_RATE
         }
-        return AcousticWaveform(amplitudes, durationSeconds, area)
+        return AcousticWaveform(
+            amplitudes = amplitudes,
+            durationSeconds = durationSeconds,
+            area = area,
+            frameDurationSeconds = WAVEFORM_FRAME_SIZE.toDouble() / TARGET_SAMPLE_RATE,
+        )
+    }
+
+    fun alignWaveformAmplitude(
+        reference: AcousticWaveform,
+        comparison: AcousticWaveform,
+    ): AmplitudeAlignedWaveform {
+        require(reference.area.isFinite() && comparison.area.isFinite()) {
+            "Cannot align waveforms with invalid area."
+        }
+        require(reference.area > 0.0 && comparison.area > 0.0 &&
+            reference.durationSeconds > 0.0 && comparison.durationSeconds > 0.0
+        ) {
+            "Cannot align waveforms with zero area or duration."
+        }
+        val referenceMeanRms = reference.area / reference.durationSeconds
+        val comparisonMeanRms = comparison.area / comparison.durationSeconds
+        val amplitudeScale = referenceMeanRms / comparisonMeanRms
+        return AmplitudeAlignedWaveform(
+            amplitudes = DoubleArray(comparison.amplitudes.size) {
+                comparison.amplitudes[it] * amplitudeScale
+            },
+            durationSeconds = comparison.durationSeconds,
+            area = comparison.area * amplitudeScale,
+            amplitudeScale = amplitudeScale,
+            frameDurationSeconds = comparison.frameDurationSeconds,
+        )
     }
 
     fun errorScore(distance: Double): Double {
@@ -164,8 +204,21 @@ internal object AcousticMatcher {
         leadingAndTrailingPaddingSamples: Int = TARGET_SAMPLE_RATE / 20,
     ): DoubleArray {
         require(leadingAndTrailingPaddingSamples >= 0)
+        val resampled = resample(audio)
+        val peak = resampled.maxOf { kotlin.math.abs(it) }
+        require(peak > 0.002) { "No speech was detected in the audio." }
+        val threshold = peak * 0.035
+        var start = resampled.indexOfFirst { kotlin.math.abs(it) >= threshold }
+        var end = resampled.indexOfLast { kotlin.math.abs(it) >= threshold } + 1
+        if (start < 0 || end <= start) return resampled
+        start = (start - leadingAndTrailingPaddingSamples).coerceAtLeast(0)
+        end = (end + leadingAndTrailingPaddingSamples).coerceAtMost(resampled.size)
+        return resampled.copyOfRange(start, end)
+    }
+
+    private fun resample(audio: PcmAudio): DoubleArray {
         require(audio.sampleRate > 0 && audio.samples.isNotEmpty())
-        val resampled = if (audio.sampleRate == TARGET_SAMPLE_RATE) {
+        return if (audio.sampleRate == TARGET_SAMPLE_RATE) {
             DoubleArray(audio.samples.size) { audio.samples[it].toDouble() / Short.MAX_VALUE }
         } else {
             val outputSize = (audio.samples.size * TARGET_SAMPLE_RATE.toDouble() / audio.sampleRate)
@@ -179,15 +232,32 @@ internal object AcousticMatcher {
                 ((audio.samples[left] * (1.0 - fraction) + audio.samples[right] * fraction) / Short.MAX_VALUE)
             }
         }
-        val peak = resampled.maxOf { kotlin.math.abs(it) }
-        require(peak > 0.002) { "No speech was detected in the audio." }
-        val threshold = peak * 0.035
-        var start = resampled.indexOfFirst { kotlin.math.abs(it) >= threshold }
-        var end = resampled.indexOfLast { kotlin.math.abs(it) >= threshold } + 1
-        if (start < 0 || end <= start) return resampled
-        start = (start - leadingAndTrailingPaddingSamples).coerceAtLeast(0)
-        end = (end + leadingAndTrailingPaddingSamples).coerceAtMost(resampled.size)
-        return resampled.copyOfRange(start, end)
+    }
+
+    private fun trimWaveformSilence(samples: DoubleArray): DoubleArray {
+        require(samples.maxOf { kotlin.math.abs(it) } > 0.002) {
+            "No speech was detected in the audio."
+        }
+        val frameCount = (samples.size + WAVEFORM_FRAME_SIZE - 1) / WAVEFORM_FRAME_SIZE
+        val frameRms = DoubleArray(frameCount) { frame ->
+            val start = frame * WAVEFORM_FRAME_SIZE
+            val end = minOf(start + WAVEFORM_FRAME_SIZE, samples.size)
+            var sumSquares = 0.0
+            for (index in start until end) sumSquares += samples[index] * samples[index]
+            sqrt(sumSquares / (end - start))
+        }
+        val peakRms = frameRms.maxOrNull() ?: return samples
+        val initialFrameCount = minOf(frameCount, 10)
+        val initialNoiseFloor = frameRms.take(initialFrameCount).sorted()[initialFrameCount / 2]
+        val threshold = max(peakRms * 0.06, initialNoiseFloor * 3.0)
+        val onsetFrame = (0 until frameCount - 1).firstOrNull { frame ->
+            frameRms[frame] >= threshold && frameRms[frame + 1] >= threshold
+        } ?: return samples
+        val endFrame = frameRms.indexOfLast { it >= threshold }
+        if (endFrame < onsetFrame) return samples
+        val start = onsetFrame * WAVEFORM_FRAME_SIZE
+        val end = minOf((endFrame + 1) * WAVEFORM_FRAME_SIZE, samples.size)
+        return samples.copyOfRange(start, end)
     }
 
     private fun features(samples: DoubleArray): List<DoubleArray> {
