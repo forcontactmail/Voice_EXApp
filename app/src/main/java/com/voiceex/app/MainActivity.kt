@@ -748,35 +748,31 @@ class MainActivity : androidx.activity.ComponentActivity() {
     }
 
     private fun clearAcousticInput(isReference: Boolean) {
-        val keepMicrophoneRecording = !isReference &&
-            !uiState.acousticTestEnabled &&
-            uiState.acousticComparisonUsesMicrophone &&
-            acousticMicrophoneRecording != null
         acousticVoiceMatcher?.cancel()
         pendingAcousticRecordingWord = null
         acousticRecordingAttemptId++
         if (isReference) {
             acousticReferenceGenerationId++
-            acousticReferencePreview = null
         } else {
             acousticComparisonGenerationId++
-            acousticComparisonPreview = null
-            if (!keepMicrophoneRecording) acousticMicrophoneRecording = null
         }
+        val referenceAudioReady = acousticReferencePreview != null
+        val comparisonAudioReady = if (uiState.acousticComparisonUsesMicrophone) {
+            acousticMicrophoneRecording != null
+        } else {
+            acousticComparisonPreview != null
+        }
+        val editedAudioReady = if (isReference) referenceAudioReady else comparisonAudioReady
         updateState {
             copy(
                 acousticTestEnabled = false,
-                acousticTestStatus = if (keepMicrophoneRecording) {
-                    "Recorded audio retained. The comparison word label was updated."
+                acousticTestStatus = if (editedAudioReady) {
+                    "Prepared audio retained. The word label was updated."
                 } else {
                     ""
                 },
-                acousticReferenceAudioReady = if (isReference) false else acousticReferenceAudioReady,
-                acousticComparisonAudioReady = if (isReference) {
-                    acousticComparisonAudioReady
-                } else {
-                    keepMicrophoneRecording
-                },
+                acousticReferenceAudioReady = referenceAudioReady,
+                acousticComparisonAudioReady = comparisonAudioReady,
                 acousticGraphReferenceAudio = null,
                 acousticGraphComparisonAudio = null,
             )
@@ -954,20 +950,11 @@ class MainActivity : androidx.activity.ComponentActivity() {
     }
 
     private fun runAcousticComparison(referenceWord: String, comparisonWord: String) {
-        if (uiState.isActive) pausePractice()
         val normalizedReference = referenceWord.trim()
         val normalizedComparison = comparisonWord.trim()
-        if (normalizedReference.isBlank()) {
-            updateState { copy(acousticTestStatus = "Enter a reference word first.") }
-            return
-        }
-
-        val language = uiState.currentAnswerRecognitionLanguage
-        val voiceName = selectedAcousticVoice(language)
-        val referencePreview = acousticReferencePreview
-            ?.takeIf { it.matches(normalizedReference, language, voiceName) }
-        if (referencePreview == null) {
-            updateState { copy(acousticTestStatus = "Generate the reference audio first.") }
+        val referenceAudio = acousticReferencePreview?.audio
+        if (referenceAudio == null) {
+            updateState { copy(acousticTestStatus = "Prepare the reference audio first.") }
             return
         }
 
@@ -975,9 +962,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
         val comparisonAudio = if (microphoneComparison) {
             acousticMicrophoneRecording
         } else {
-            acousticComparisonPreview
-                ?.takeIf { it.matches(normalizedComparison, language, voiceName) }
-                ?.audio
+            acousticComparisonPreview?.audio
         }
         if (comparisonAudio == null) {
             updateState {
@@ -985,7 +970,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     acousticTestStatus = if (microphoneComparison) {
                         "Record the comparison audio first."
                     } else {
-                        "Generate the comparison audio first."
+                        "Prepare the comparison audio first."
                     },
                 )
             }
@@ -1000,7 +985,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 acousticGraphComparisonAudio = null,
             )
         }
-        getAcousticVoiceMatcher().compareSamples(referencePreview.audio, comparisonAudio) { result ->
+        getAcousticVoiceMatcher().compareSamples(referenceAudio, comparisonAudio) { result ->
             completeAcousticComparison(
                 result,
                 normalizedReference,
@@ -1025,6 +1010,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
         result.onSuccess { comparison ->
             val audioComparison = comparison.comparisons.single()
             acousticMicrophoneRecording = audioComparison.comparisonAudio.takeIf { microphoneComparison }
+            val referenceLabel = referenceWord.ifBlank { "reference audio" }
+            val comparisonLabel = comparisonWord.ifBlank { "comparison audio" }
             val distance = audioComparison.distance
             val errorScore = AcousticMatcher.errorScore(distance)
             val matched = AcousticMatcher.isMatch(distance, uiState.acousticTolerance)
@@ -1036,11 +1023,11 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     acousticGraphComparisonAudio = audioComparison.comparisonAudio,
                     acousticTestStatus = if (microphoneComparison) {
                         "${if (matched) "Acoustic match." else "Acoustic difference."} " +
-                            "Recording vs \"$referenceWord\". Sound error ${"%.1f".format(Locale.US, errorScore)} / " +
+                            "Recording vs \"$referenceLabel\". Sound error ${"%.1f".format(Locale.US, errorScore)} / " +
                             "tolerance $acousticTolerance."
                     } else {
                         "${if (matched) "TTS audio match." else "TTS audio difference."} " +
-                            "\"$referenceWord\" vs \"$comparisonWord\". " +
+                            "\"$referenceLabel\" vs \"$comparisonLabel\". " +
                             "Sound error ${"%.1f".format(Locale.US, errorScore)} / tolerance $acousticTolerance."
                     },
                 )
@@ -3682,6 +3669,8 @@ private fun VoicePracticeScreen(
                         onClick = {
                             onCompareAcousticWords(acousticReferenceWord, acousticComparisonWord)
                         },
+                        enabled = state.acousticReferenceAudioReady &&
+                            state.acousticComparisonAudioReady,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Text("Сравнить звук")
