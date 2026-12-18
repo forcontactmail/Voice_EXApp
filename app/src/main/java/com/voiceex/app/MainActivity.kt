@@ -3663,7 +3663,6 @@ private fun VoicePracticeScreen(
                         }
                         OutlinedButton(
                             onClick = { onRecordAcousticAudio(acousticComparisonWord) },
-                            enabled = !state.acousticTestEnabled,
                             modifier = Modifier.weight(1f),
                         ) {
                             Text("Записать аудио")
