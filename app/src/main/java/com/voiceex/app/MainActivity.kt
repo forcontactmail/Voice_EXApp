@@ -1018,7 +1018,19 @@ class MainActivity : androidx.activity.ComponentActivity() {
             val comparisonLabel = comparisonWord.ifBlank { "comparison audio" }
             val distance = audioComparison.distance
             val errorScore = AcousticMatcher.errorScore(distance)
-            val matched = AcousticMatcher.isMatch(distance, uiState.acousticTolerance)
+            val tolerance = uiState.acousticTolerance
+            val matched = AcousticMatcher.isMatch(distance, tolerance)
+            val normalizedSpectrumScore =
+                AcousticMatcher.errorScore(audioComparison.normalizedSpectrogramDistance)
+            val normalizedSpectrumMatched = AcousticMatcher.isMatch(
+                audioComparison.normalizedSpectrogramDistance,
+                tolerance,
+            )
+            val scores = "MFCC-DTW ${"%.1f".format(Locale.US, errorScore)} " +
+                "(${if (matched) "match" else "difference"}); normalized spectrum " +
+                "${"%.1f".format(Locale.US, normalizedSpectrumScore)} " +
+                "(${if (normalizedSpectrumMatched) "match" else "difference"}); " +
+                "tolerance $tolerance."
             updateState {
                 copy(
                     acousticTestEnabled = false,
@@ -1027,12 +1039,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     acousticGraphComparisonAudio = audioComparison.comparisonAudio,
                     acousticTestStatus = if (microphoneComparison) {
                         "${if (matched) "Acoustic match." else "Acoustic difference."} " +
-                            "Recording vs \"$referenceLabel\". Sound error ${"%.1f".format(Locale.US, errorScore)} / " +
-                            "tolerance $acousticTolerance."
+                            "Recording vs \"$referenceLabel\". $scores"
                     } else {
                         "${if (matched) "TTS audio match." else "TTS audio difference."} " +
-                            "\"$referenceLabel\" vs \"$comparisonLabel\". " +
-                            "Sound error ${"%.1f".format(Locale.US, errorScore)} / tolerance $acousticTolerance."
+                            "\"$referenceLabel\" vs \"$comparisonLabel\". $scores"
                     },
                 )
             }
@@ -2187,12 +2197,14 @@ class MainActivity : androidx.activity.ComponentActivity() {
             if (!uiState.isActive || activeRecognitionAttemptId != attemptId) return@compare
             activeRecognitionAttemptId = null
             result.onSuccess { comparison ->
-                val bestDistance = comparison.distances.minOrNull() ?: Double.POSITIVE_INFINITY
-                val matched = AcousticMatcher.isMatch(bestDistance, uiState.acousticTolerance)
+                val bestComparison = comparison.comparisons.minByOrNull { it.distance }
+                    ?: error("No audio comparisons were produced.")
+                val matched = AcousticMatcher.isMatch(bestComparison.distance, uiState.acousticTolerance)
                 checkAnswer(
                     alternativesArray = emptyList(),
                     acousticMatch = matched,
-                    acousticDistance = bestDistance,
+                    acousticDistance = bestComparison.distance,
+                    normalizedSpectrogramDistance = bestComparison.normalizedSpectrogramDistance,
                 )
             }.onFailure { error ->
                 updateState {
@@ -2665,11 +2677,20 @@ class MainActivity : androidx.activity.ComponentActivity() {
         alternativesArray: List<ArrayList<String>>,
         acousticMatch: Boolean? = null,
         acousticDistance: Double? = null,
+        normalizedSpectrogramDistance: Double? = null,
     ) {
         val phrase = uiState.currentQuestion ?: return
         val recognizedError = StringBuilder("")
 
         val answerMatches = acousticMatch ?: matchesPhrase(phrase, alternativesArray, recognizedError)
+        val soundErrorScore = acousticDistance?.let(AcousticMatcher::errorScore)
+        val normalizedSpectrumScore = normalizedSpectrogramDistance?.let(AcousticMatcher::errorScore)
+        val scoreSummary = if (soundErrorScore != null && normalizedSpectrumScore != null) {
+            "MFCC-DTW error ${"%.1f".format(Locale.US, soundErrorScore)}; " +
+                "normalized-spectrum error ${"%.1f".format(Locale.US, normalizedSpectrumScore)}."
+        } else {
+            ""
+        }
         if (answerMatches) {
             phrase.questionId?.let { questionId ->
                 currentSessionId?.let { sessionId ->
@@ -2687,7 +2708,11 @@ class MainActivity : androidx.activity.ComponentActivity() {
             currentSessionQuestionId = null
             updateState {
                 copy(
-                    feedback = "Correct.",
+                    feedback = if (acousticMatch != null) {
+                        "Correct by MFCC-DTW. $scoreSummary Tolerance $acousticTolerance."
+                    } else {
+                        "Correct."
+                    },
                     recognitionStatus = "",
                     reveal = null,
                     firstTryRating = firstTryRating.recordAnswer(currentIndex, isCorrect = true),
@@ -2725,10 +2750,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     }
                 }
             }
-            val soundDistance = acousticDistance ?: 0.0
-            val soundErrorScore = AcousticMatcher.errorScore(soundDistance)
             val recognized = if (acousticMatch != null) {
-                "Sound error ${"%.1f".format(Locale.US, soundErrorScore)}; tolerance ${uiState.acousticTolerance}"
+                "$scoreSummary Tolerance ${uiState.acousticTolerance}."
             } else {
                 formatRecognizedAnswer(recognizedError.toString())
             }
@@ -2736,7 +2759,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 copy(
                     reveal = AnswerReveal(recognized, phrase.acceptedTranslations.joinToString(" / ")),
                     feedback = if (acousticMatch != null) {
-                        "Incorrect: sound error ${"%.1f".format(Locale.US, soundErrorScore)} exceeds tolerance $acousticTolerance."
+                        "Incorrect by MFCC-DTW. $scoreSummary Tolerance $acousticTolerance."
                     } else {
                         "Incorrect. Listen to the recognized answer and the correct translation, then try again."
                     },

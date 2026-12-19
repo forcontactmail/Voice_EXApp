@@ -49,6 +49,7 @@ internal class AcousticVoiceMatcher(context: Context, engineName: String? = null
         val referenceAudio: PcmAudio,
         val comparisonAudio: PcmAudio,
         val distance: Double,
+        val normalizedSpectrogramDistance: Double,
     )
 
     data class Result(val comparisons: List<AudioComparison>) {
@@ -418,6 +419,8 @@ internal class AcousticVoiceMatcher(context: Context, engineName: String? = null
                     referenceAudio = reference,
                     comparisonAudio = comparison,
                     distance = AcousticMatcher.distance(reference, comparison),
+                    normalizedSpectrogramDistance =
+                        AcousticMatcher.alignSpectrograms(reference, comparison).distance,
                 )
             },
         )
