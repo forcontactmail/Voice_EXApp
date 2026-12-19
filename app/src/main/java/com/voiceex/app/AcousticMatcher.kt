@@ -5,8 +5,11 @@ import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.ceil
 import kotlin.math.cos
+import kotlin.math.ln
 import kotlin.math.log10
+import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -30,13 +33,18 @@ internal object AcousticMatcher {
     private const val FRAME_SIZE = 400
     private const val FRAME_STEP = 160
     private const val FFT_SIZE = 512
+    private const val MEL_FILTER_COUNT = 26
+    private const val CEPSTRAL_COUNT = 13
+    private const val MIN_CEPSTRAL_VARIATION_FOR_NORMALIZATION = 0.25
     private const val SPECTRUM_DYNAMIC_RANGE_DB = 80.0
     private const val SPECTRUM_FLOOR_RATIO = 0.0001
     private const val MIN_TIME_SCALE = 0.125
     private const val MAX_TIME_SCALE = 8.0
 
     fun distance(first: PcmAudio, second: PcmAudio): Double {
-        return alignSpectrograms(first, second).distance
+        val referenceFeatures = normalizeCepstralFeatures(features(resampleAndTrim(first)))
+        val comparisonFeatures = normalizeCepstralFeatures(features(resampleAndTrim(second)))
+        return alignFeatures(referenceFeatures, comparisonFeatures)
     }
 
     fun alignSpectrograms(first: PcmAudio, second: PcmAudio): AlignedSpectrogram =
@@ -247,6 +255,118 @@ internal object AcousticMatcher {
                 val right = (left + 1).coerceAtMost(audio.samples.lastIndex)
                 val fraction = sourcePosition - left
                 ((audio.samples[left] * (1.0 - fraction) + audio.samples[right] * fraction) / Short.MAX_VALUE)
+            }
+        }
+    }
+
+    private fun features(samples: DoubleArray): List<DoubleArray> {
+        require(samples.size >= FRAME_SIZE) { "Audio is too short to compare." }
+        val filters = melFilters()
+        val frames = mutableListOf<DoubleArray>()
+        var offset = 0
+        while (offset + FRAME_SIZE <= samples.size) {
+            val real = DoubleArray(FFT_SIZE)
+            val imaginary = DoubleArray(FFT_SIZE)
+            for (index in 0 until FRAME_SIZE) {
+                real[index] = samples[offset + index] *
+                    (0.54 - 0.46 * cos(2.0 * PI * index / (FRAME_SIZE - 1)))
+            }
+            fft(real, imaginary)
+            val power = DoubleArray(FFT_SIZE / 2 + 1) { bin ->
+                (real[bin] * real[bin] + imaginary[bin] * imaginary[bin]) / FFT_SIZE
+            }
+            val logMels = DoubleArray(MEL_FILTER_COUNT) { filterIndex ->
+                var sum = 0.0
+                for (bin in power.indices) sum += power[bin] * filters[filterIndex][bin]
+                ln(max(sum, 1e-12))
+            }
+            frames += DoubleArray(CEPSTRAL_COUNT) { coefficient ->
+                var value = 0.0
+                for (filterIndex in logMels.indices) {
+                    value += logMels[filterIndex] *
+                        cos(PI * coefficient * (filterIndex + 0.5) / MEL_FILTER_COUNT)
+                }
+                value / MEL_FILTER_COUNT
+            }
+            offset += FRAME_STEP
+        }
+        return frames
+    }
+
+    private fun normalizeCepstralFeatures(frames: List<DoubleArray>): List<DoubleArray> {
+        require(frames.isNotEmpty()) { "Audio must contain a voiced utterance." }
+        val means = DoubleArray(CEPSTRAL_COUNT) { coefficient ->
+            frames.sumOf { it[coefficient] } / frames.size
+        }
+        val variance = (1 until CEPSTRAL_COUNT).sumOf { coefficient ->
+            frames.sumOf { (it[coefficient] - means[coefficient]).pow(2) }
+        } / (frames.size * (CEPSTRAL_COUNT - 1))
+        if (sqrt(variance) < MIN_CEPSTRAL_VARIATION_FOR_NORMALIZATION) return frames
+
+        return frames.map { frame ->
+            DoubleArray(CEPSTRAL_COUNT) { coefficient ->
+                if (coefficient == 0) frame[coefficient]
+                else frame[coefficient] - means[coefficient]
+            }
+        }
+    }
+
+    private fun alignFeatures(first: List<DoubleArray>, second: List<DoubleArray>): Double {
+        val rows = first.size
+        val columns = second.size
+        val costs = Array(rows + 1) { DoubleArray(columns + 1) { Double.POSITIVE_INFINITY } }
+        val pathLengths = Array(rows + 1) { IntArray(columns + 1) }
+        costs[0][0] = 0.0
+        for (row in 1..rows) {
+            for (column in 1..columns) {
+                val firstProgress = (row - 1).toDouble() / (rows - 1).coerceAtLeast(1)
+                val secondProgress = (column - 1).toDouble() / (columns - 1).coerceAtLeast(1)
+                if (kotlin.math.abs(firstProgress - secondProgress) > 0.25) continue
+
+                val predecessors = listOf(
+                    costs[row - 1][column - 1] to pathLengths[row - 1][column - 1],
+                    costs[row - 1][column] to pathLengths[row - 1][column],
+                    costs[row][column - 1] to pathLengths[row][column - 1],
+                )
+                val (previousCost, previousLength) = predecessors.minBy { it.first }
+                if (!previousCost.isFinite()) continue
+                costs[row][column] = previousCost +
+                    frameDistance(first[row - 1], second[column - 1])
+                pathLengths[row][column] = previousLength + 1
+            }
+        }
+        val pathLength = pathLengths[rows][columns]
+        require(pathLength > 0) { "Could not align the speech features." }
+        return costs[rows][columns] / pathLength
+    }
+
+    private fun frameDistance(first: DoubleArray, second: DoubleArray): Double {
+        val squaredDifference = (1 until CEPSTRAL_COUNT).sumOf { coefficient ->
+            (first[coefficient] - second[coefficient]).pow(2)
+        }
+        return sqrt(squaredDifference / (CEPSTRAL_COUNT - 1))
+    }
+
+    private fun melFilters(): Array<DoubleArray> {
+        fun toMel(hertz: Double) = 2595.0 * log10(1.0 + hertz / 700.0)
+        fun toHertz(mel: Double) = 700.0 * (10.0.pow(mel / 2595.0) - 1.0)
+
+        val minimumMel = toMel(80.0)
+        val maximumMel = toMel(TARGET_SAMPLE_RATE / 2.0)
+        val points = DoubleArray(MEL_FILTER_COUNT + 2) { index ->
+            toHertz(minimumMel + (maximumMel - minimumMel) * index / (MEL_FILTER_COUNT + 1))
+        }
+        return Array(MEL_FILTER_COUNT) { filter ->
+            val left = points[filter]
+            val center = points[filter + 1]
+            val right = points[filter + 2]
+            DoubleArray(FFT_SIZE / 2 + 1) { bin ->
+                val hertz = bin * TARGET_SAMPLE_RATE.toDouble() / FFT_SIZE
+                when {
+                    hertz < left || hertz > right -> 0.0
+                    hertz <= center -> (hertz - left) / (center - left)
+                    else -> (right - hertz) / (right - center)
+                }
             }
         }
     }

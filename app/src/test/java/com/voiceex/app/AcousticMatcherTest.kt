@@ -30,7 +30,7 @@ class AcousticMatcherTest {
         val second = PcmAudio(16_000, voicedSignal(intArrayOf(620)))
 
         val distance = AcousticMatcher.distance(first, second)
-        assertTrue(distance > 0.05)
+        assertTrue("Different-tone distance was $distance", distance > 0.05)
     }
 
     @Test
@@ -41,7 +41,36 @@ class AcousticMatcherTest {
 
         val nearbyDistance = AcousticMatcher.distance(reference, nearbyTone)
         assertTrue("Nearby tone distance was $nearbyDistance", nearbyDistance < 0.5)
-        assertTrue(nearbyDistance < AcousticMatcher.distance(reference, distantTone))
+        val distantDistance = AcousticMatcher.distance(reference, distantTone)
+        assertTrue("Nearby=$nearbyDistance, distant=$distantDistance", nearbyDistance < distantDistance)
+    }
+
+    @Test
+    fun channelEqualizationDoesNotOutweighPhoneticDifference() {
+        val pattern = voicedSignal(intArrayOf(320, 620, 410))
+        val filteredPattern = ShortArray(pattern.size) { index ->
+            val previous = pattern[(index - 1).coerceAtLeast(0)].toDouble()
+            val noise = ((index * 37 % 101) - 50) * 5
+            (pattern[index] * 0.55 + previous * 0.45 + noise)
+                .toInt()
+                .coerceIn(Short.MIN_VALUE.toInt(), Short.MAX_VALUE.toInt())
+                .toShort()
+        }
+        val differentPattern = voicedSignal(intArrayOf(620, 320, 410))
+
+        val sameWordAcrossChannels = AcousticMatcher.distance(
+            PcmAudio(16_000, pattern),
+            PcmAudio(16_000, filteredPattern),
+        )
+        val differentWord = AcousticMatcher.distance(
+            PcmAudio(16_000, pattern),
+            PcmAudio(16_000, differentPattern),
+        )
+
+        assertTrue(
+            "Same word across channels=$sameWordAcrossChannels, different word=$differentWord",
+            sameWordAcrossChannels < 0.1 && differentWord > sameWordAcrossChannels + 0.1,
+        )
     }
 
     @Test
@@ -106,6 +135,17 @@ class AcousticMatcherTest {
         val distance = AcousticMatcher.distance(first, second)
         assertTrue("Same-tone distance was $distance", distance < 0.1)
         assertTrue(distance < AcousticMatcher.distance(first, differentTone))
+    }
+
+    @Test
+    fun samePhoneticSequenceRemainsSimilarAtFourTimesDuration() {
+        val reference = PcmAudio(16_000, voicedSignal(intArrayOf(320, 620, 410)))
+        val stretched = PcmAudio(
+            16_000,
+            voicedSignal(intArrayOf(320, 620, 410), durationSeconds = 4),
+        )
+
+        assertTrue(AcousticMatcher.distance(reference, stretched) < 0.1)
     }
 
     @Test
