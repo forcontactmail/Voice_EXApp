@@ -4101,8 +4101,8 @@ private fun AcousticSpectrumDialog(
         AcousticMatcher.alignedSpectra(referenceAudio, comparisonAudio)
     }
     val normalizedSpectra = remember(alignedSpectra) {
-        AcousticMatcher.normalizeSpectrumPeak(alignedSpectra.first) to
-            AcousticMatcher.normalizeSpectrumPeak(alignedSpectra.second)
+        AcousticMatcher.normalizeSpectrumPeak(alignedSpectra.referenceSpectrum) to
+            AcousticMatcher.normalizeSpectrumPeak(alignedSpectra.comparisonSpectrum)
     }
     val referenceSpectrum = normalizedSpectra.first
     val comparisonSpectrum = normalizedSpectra.second
@@ -4136,7 +4136,9 @@ private fun AcousticSpectrumDialog(
                     }
                 }
                 Text(
-                    "Спектральные кадры выровнены по времени через DTW; максимумы нормированы к 1.",
+                    "Проверяемая запись растянута/сжата по спектральным кадрам ×" +
+                        "${"%.2f".format(Locale.US, alignedSpectra.comparisonTimeScale)} до длительности эталона; " +
+                        "кадры выровнены DTW, максимумы нормированы к 1.",
                     color = Muted,
                     fontSize = 11.sp,
                     lineHeight = 16.sp,

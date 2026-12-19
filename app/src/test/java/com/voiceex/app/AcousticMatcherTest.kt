@@ -46,10 +46,13 @@ class AcousticMatcherTest {
     fun alignedSpectraUseDtwAndNormalizeBothPeaks() {
         val reference = PcmAudio(16_000, voicedSignal(intArrayOf(320, 620, 410)))
         val comparison = PcmAudio(16_000, voicedSignal(intArrayOf(620, 320, 410), durationSeconds = 2))
-        val (referenceSpectrum, comparisonSpectrum) = AcousticMatcher.alignedSpectra(reference, comparison)
+        val aligned = AcousticMatcher.alignedSpectra(reference, comparison)
+        val referenceSpectrum = aligned.referenceSpectrum
+        val comparisonSpectrum = aligned.comparisonSpectrum
 
         assertEquals(257, referenceSpectrum.size)
         assertEquals(referenceSpectrum.size, comparisonSpectrum.size)
+        assertEquals(0.5, aligned.comparisonTimeScale, 0.01)
         assertTrue(referenceSpectrum.all { it.isFinite() && it >= 0.0 })
         assertTrue(comparisonSpectrum.all { it.isFinite() && it >= 0.0 })
 
@@ -63,7 +66,9 @@ class AcousticMatcherTest {
     fun distanceUsesThePeakNormalizedDtwAlignedSpectra() {
         val first = PcmAudio(16_000, voicedSignal(intArrayOf(320, 620, 410)))
         val second = PcmAudio(16_000, voicedSignal(intArrayOf(620, 320, 410), durationSeconds = 2))
-        val (firstSpectrum, secondSpectrum) = AcousticMatcher.alignedSpectra(first, second)
+        val aligned = AcousticMatcher.alignedSpectra(first, second)
+        val firstSpectrum = aligned.referenceSpectrum
+        val secondSpectrum = aligned.comparisonSpectrum
         val normalizedFirst = AcousticMatcher.normalizeSpectrumPeak(firstSpectrum)
         val normalizedSecond = AcousticMatcher.normalizeSpectrumPeak(secondSpectrum)
         val expectedDistance = kotlin.math.sqrt(

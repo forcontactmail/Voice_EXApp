@@ -17,6 +17,12 @@ internal data class PcmAudio(
     val samples: ShortArray,
 )
 
+internal data class AlignedSpectra(
+    val referenceSpectrum: DoubleArray,
+    val comparisonSpectrum: DoubleArray,
+    val comparisonTimeScale: Double,
+)
+
 internal object AcousticMatcher {
     private const val TARGET_SAMPLE_RATE = 16_000
     private const val FRAME_SIZE = 400
@@ -26,9 +32,9 @@ internal object AcousticMatcher {
     private const val CEPSTRAL_COUNT = 13
 
     fun distance(first: PcmAudio, second: PcmAudio): Double {
-        val (firstSpectrum, secondSpectrum) = alignedSpectra(first, second)
-        val normalizedFirst = normalizeSpectrumPeak(firstSpectrum)
-        val normalizedSecond = normalizeSpectrumPeak(secondSpectrum)
+        val aligned = alignedSpectra(first, second)
+        val normalizedFirst = normalizeSpectrumPeak(aligned.referenceSpectrum)
+        val normalizedSecond = normalizeSpectrumPeak(aligned.comparisonSpectrum)
         var sumSquares = 0.0
         for (index in normalizedFirst.indices) {
             sumSquares += (normalizedFirst[index] - normalizedSecond[index]).pow(2)
@@ -36,7 +42,7 @@ internal object AcousticMatcher {
         return sqrt(sumSquares / normalizedFirst.size)
     }
 
-    fun alignedSpectra(first: PcmAudio, second: PcmAudio): Pair<DoubleArray, DoubleArray> {
+    fun alignedSpectra(first: PcmAudio, second: PcmAudio): AlignedSpectra {
         val firstSamples = resampleAndTrim(first)
         val secondSamples = resampleAndTrim(second)
         val firstFeatures = features(firstSamples)
@@ -45,9 +51,11 @@ internal object AcousticMatcher {
             "Audio must contain a voiced utterance."
         }
 
-        val alignment = alignFeatures(firstFeatures, secondFeatures).path
+        val timeScale = firstFeatures.size.toDouble() / secondFeatures.size
+        val alignedSecondFeatures = resampleFrames(secondFeatures, firstFeatures.size)
         val firstFrames = spectrumFrames(firstSamples)
-        val secondFrames = spectrumFrames(secondSamples)
+        val secondFrames = resampleFrames(spectrumFrames(secondSamples), firstFrames.size)
+        val alignment = alignFeatures(firstFeatures, alignedSecondFeatures).path
         val firstSpectrum = DoubleArray(FFT_SIZE / 2 + 1)
         val secondSpectrum = DoubleArray(FFT_SIZE / 2 + 1)
         alignment.forEach { (firstIndex, secondIndex) ->
@@ -60,7 +68,7 @@ internal object AcousticMatcher {
             firstSpectrum[bin] /= alignment.size
             secondSpectrum[bin] /= alignment.size
         }
-        return firstSpectrum to secondSpectrum
+        return AlignedSpectra(firstSpectrum, secondSpectrum, timeScale)
     }
 
     fun errorScore(distance: Double): Double {
@@ -260,6 +268,23 @@ internal object AcousticMatcher {
         }
         require(frames.isNotEmpty()) { "Audio is too short to calculate a spectrum." }
         return frames
+    }
+
+    private fun resampleFrames(frames: List<DoubleArray>, targetSize: Int): List<DoubleArray> {
+        require(frames.isNotEmpty() && targetSize > 0) {
+            "Cannot align an empty spectral frame sequence."
+        }
+        if (frames.size == targetSize) return frames
+        return List(targetSize) { targetIndex ->
+            val sourcePosition = targetIndex.toDouble() * (frames.size - 1) /
+                (targetSize - 1).coerceAtLeast(1)
+            val left = sourcePosition.toInt().coerceIn(0, frames.lastIndex)
+            val right = (left + 1).coerceAtMost(frames.lastIndex)
+            val fraction = sourcePosition - left
+            DoubleArray(frames.first().size) { bin ->
+                frames[left][bin] * (1.0 - fraction) + frames[right][bin] * fraction
+            }
+        }
     }
 
     private data class FeatureAlignment(
