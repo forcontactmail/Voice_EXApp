@@ -3965,8 +3965,10 @@ private fun VoicePracticeScreen(
                             onClick = {
                                 onCalibrateAcousticCompensation(acousticReferenceWord, acousticComparisonWord)
                             },
-                            enabled = !state.isActive && !state.acousticTestEnabled &&
+                            enabled = !state.acousticTestEnabled &&
                                 state.acousticReferenceAudioReady &&
+                                state.acousticComparisonAudioReady &&
+                                state.acousticComparisonUsesMicrophone &&
                                 acousticReferenceWord.isNotBlank() &&
                                 acousticReferenceWord.trim().equals(
                                     acousticComparisonWord.trim(),
