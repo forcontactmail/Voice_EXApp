@@ -1834,29 +1834,31 @@ class MainActivity : androidx.activity.ComponentActivity() {
     }
 
     private fun restartPracticeWithCurrentFilter() {
-        cancelRecognition()
-        cancelSpeech()
-        stopPracticeService()
-        finishHistorySession()
-        currentSessionQuestionId = null
-        lastCompletedSessionId = null
-        isWorkingOnMistakes = false
-        updateState {
-            copy(
-                practiceQuestionOverrideIds = null,
-                practiceQuestionIds = emptyList(),
-                currentQuestion = null,
-                currentIndex = 0,
-                isActive = false,
-                isPaused = false,
-                firstTryRating = FirstTryRating(),
-                reveal = null,
-                workOnMistakesAvailable = false,
-                feedback = "Starting a new practice session.",
-                recognitionStatus = "",
-            )
+        runOnUiThread {
+            cancelRecognition()
+            cancelSpeech()
+            stopPracticeService()
+            finishHistorySession()
+            currentSessionQuestionId = null
+            lastCompletedSessionId = null
+            isWorkingOnMistakes = false
+            updateState {
+                copy(
+                    practiceQuestionOverrideIds = null,
+                    practiceQuestionIds = emptyList(),
+                    currentQuestion = null,
+                    currentIndex = 0,
+                    isActive = false,
+                    isPaused = false,
+                    firstTryRating = FirstTryRating(),
+                    reveal = null,
+                    workOnMistakesAvailable = false,
+                    feedback = "Starting a new practice session.",
+                    recognitionStatus = "",
+                )
+            }
+            requestMicrophoneAndStart(currentSelectedTestFilter)
         }
-        requestMicrophoneAndStart(currentSelectedTestFilter)
     }
 
     private fun reportCurrentQuestionErrors() {

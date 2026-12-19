@@ -339,8 +339,12 @@ val voiceCommandDescriptions = listOf(
 
 private fun commandBody(value: String): String? {
     val normalized = normalizeSpeech(value)
-    if (!normalized.startsWith("questions ")) return null
-    return normalized.removePrefix("questions ").takeIf(String::isNotBlank)
+    val body = when {
+        normalized.startsWith("questions ") -> normalized.removePrefix("questions ")
+        normalized.startsWith("question ") -> normalized.removePrefix("question ")
+        else -> return null
+    }
+    return body.takeIf(String::isNotBlank)
 }
 
 private fun commandSynonyms(commandId: String, languageCode: String): Set<String> =

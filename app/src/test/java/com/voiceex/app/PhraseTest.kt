@@ -394,8 +394,10 @@ class PhraseTest {
     }
 
     @Test
-    fun detectsRestartAndErrorCountCommandsOnlyWithQuestionsPrefix() {
+    fun detectsRestartAndErrorCountCommandsWithQuestionPrefix() {
         assertTrue(isRestartQuestionsCommand("Questions Restart"))
+        assertTrue(isRestartQuestionsCommand("Question Restart"))
+        assertTrue(isRestartQuestionsCommand("question restart."))
         assertFalse(isRestartQuestionsCommand("Restart"))
         assertTrue(isQuestionsErrorsCommand("Questions Errors"))
         assertFalse(isQuestionsErrorsCommand("Errors"))
