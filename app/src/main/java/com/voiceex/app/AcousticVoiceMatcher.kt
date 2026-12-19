@@ -367,28 +367,14 @@ internal class AcousticVoiceMatcher(context: Context) {
         check(initializationStatus == TextToSpeech.SUCCESS) { "Text-to-speech is not available." }
         check(!closed && !cancelled) { "Audio comparison was cancelled." }
         val locale = Locale.forLanguageTag(language)
-        val voices = textToSpeech.voices.orEmpty()
-        val availableVoice = voices.firstOrNull {
-            it.name == voiceName && it.locale.language.equals(locale.language, ignoreCase = true)
-        } ?: voices
-            .filter { it.locale.language.equals(locale.language, ignoreCase = true) }
-            .sortedWith(
-                compareBy<android.speech.tts.Voice> { it.locale.country != locale.country }
-                    .thenBy { it.isNetworkConnectionRequired }
-                    .thenByDescending { it.quality }
-                    .thenBy { it.name },
-            )
-            .firstOrNull()
+        val availableVoice = textToSpeech.voices.orEmpty().firstOrNull { it.name == voiceName }
         if (availableVoice != null) {
             textToSpeech.voice = availableVoice
         } else {
-            var languageResult = textToSpeech.setLanguage(locale)
-            if (languageResult < TextToSpeech.LANG_AVAILABLE && locale.country.isNotEmpty()) {
-                languageResult = textToSpeech.setLanguage(Locale(locale.language))
-            }
-            check(languageResult >= TextToSpeech.LANG_AVAILABLE) {
-                "No text-to-speech voice is available for $language."
-            }
+            val languageResult = textToSpeech.setLanguage(locale)
+            check(languageResult != TextToSpeech.LANG_MISSING_DATA &&
+                languageResult != TextToSpeech.LANG_NOT_SUPPORTED
+            ) { "No text-to-speech voice is available for $language." }
         }
     }
 
