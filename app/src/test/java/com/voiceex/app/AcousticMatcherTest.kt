@@ -171,6 +171,27 @@ class AcousticMatcherTest {
         assertFalse(AcousticMatcher.isMatch(0.01, 0))
     }
 
+    @Test
+    fun compensatedDistanceSubtractsCalibrationAndNeverFallsBelowZero() {
+        assertEquals(0.3, AcousticMatcher.compensatedDistance(0.5, 0.2), 0.000001)
+        assertEquals(0.0, AcousticMatcher.compensatedDistance(0.1, 0.2), 0.000001)
+        assertEquals(0.5, AcousticMatcher.compensatedDistance(0.5, 0.0), 0.000001)
+    }
+
+    @Test
+    fun compensatedScoreAveragesCorrectedMfccAndSpectrumDistances() {
+        assertEquals(
+            2.5,
+            AcousticMatcher.compensatedErrorScore(
+                mfccDistance = 0.5,
+                spectrumDistance = 0.4,
+                mfccCalibrationDistance = 0.2,
+                spectrumCalibrationDistance = 0.2,
+            ),
+            0.000001,
+        )
+    }
+
     private fun voicedSignal(frequencies: IntArray, durationSeconds: Int = 1): ShortArray {
         val sampleCount = 16_000 * durationSeconds
         val segmentSize = sampleCount / frequencies.size

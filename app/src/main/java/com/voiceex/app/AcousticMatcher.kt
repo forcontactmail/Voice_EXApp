@@ -140,6 +140,22 @@ internal object AcousticMatcher {
         return distance * 10.0
     }
 
+    fun compensatedDistance(distance: Double, calibrationDistance: Double): Double {
+        require(distance in 0.0..1.0 && calibrationDistance in 0.0..1.0)
+        return (distance - calibrationDistance).coerceAtLeast(0.0)
+    }
+
+    fun compensatedErrorScore(
+        mfccDistance: Double,
+        spectrumDistance: Double,
+        mfccCalibrationDistance: Double,
+        spectrumCalibrationDistance: Double,
+    ): Double {
+        val compensatedMfcc = compensatedDistance(mfccDistance, mfccCalibrationDistance)
+        val compensatedSpectrum = compensatedDistance(spectrumDistance, spectrumCalibrationDistance)
+        return errorScore((compensatedMfcc + compensatedSpectrum) / 2.0)
+    }
+
     fun isMatch(distance: Double, tolerance: Int): Boolean {
         require(tolerance in 0..10)
         return errorScore(distance) <= tolerance
