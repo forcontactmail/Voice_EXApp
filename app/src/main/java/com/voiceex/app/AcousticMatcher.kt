@@ -5,6 +5,7 @@ import java.nio.ByteOrder
 import kotlin.math.PI
 import kotlin.math.ceil
 import kotlin.math.cos
+import kotlin.math.log10
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
@@ -29,6 +30,8 @@ internal object AcousticMatcher {
     private const val FRAME_SIZE = 400
     private const val FRAME_STEP = 160
     private const val FFT_SIZE = 512
+    private const val SPECTRUM_DYNAMIC_RANGE_DB = 80.0
+    private const val SPECTRUM_FLOOR_RATIO = 0.0001
     private const val MIN_TIME_SCALE = 0.125
     private const val MAX_TIME_SCALE = 8.0
 
@@ -97,7 +100,7 @@ internal object AcousticMatcher {
             best.offsetFrames,
             best.timeScale,
         )
-        val alignedComparisonNormalized = normalizeFramesPeak(alignedComparison)
+        val alignedComparisonNormalized = scaleFramesPeak(alignedComparison)
         var overlapArea = 0.0
         var unionArea = 0.0
         for (frameIndex in normalizedReference.indices) {
@@ -259,8 +262,19 @@ internal object AcousticMatcher {
                     (0.54 - 0.46 * cos(2.0 * PI * index / (FRAME_SIZE - 1)))
             }
             fft(real, imaginary)
-            frames += DoubleArray(FFT_SIZE / 2 + 1) { bin ->
+            val magnitudes = DoubleArray(FFT_SIZE / 2 + 1) { bin ->
                 sqrt(real[bin] * real[bin] + imaginary[bin] * imaginary[bin])
+            }
+            frames += DoubleArray(magnitudes.size) { bin ->
+                var smoothedMagnitude = 0.0
+                var weightTotal = 0
+                for (offset in -2..2) {
+                    val weight = 3 - kotlin.math.abs(offset)
+                    val neighboringBin = (bin + offset).coerceIn(0, magnitudes.lastIndex)
+                    smoothedMagnitude += magnitudes[neighboringBin] * weight
+                    weightTotal += weight
+                }
+                smoothedMagnitude / weightTotal
             }
             offset += FRAME_STEP
         }
@@ -280,6 +294,29 @@ internal object AcousticMatcher {
         val peak = frames.maxOf { frame -> frame.maxOrNull() ?: 0.0 }
         require(peak.isFinite() && peak > 0.0) {
             "Cannot normalize a spectrogram with zero peak magnitude."
+        }
+        val logarithmicFrames = frames.map { frame ->
+            DoubleArray(frame.size) { bin ->
+                val relativeMagnitude = (frame[bin] / peak).coerceAtLeast(SPECTRUM_FLOOR_RATIO)
+                ((20.0 * log10(relativeMagnitude) + SPECTRUM_DYNAMIC_RANGE_DB) /
+                    SPECTRUM_DYNAMIC_RANGE_DB).coerceIn(0.0, 1.0)
+            }
+        }
+        val smoothedFrames = logarithmicFrames.indices.map { frameIndex ->
+            val previous = logarithmicFrames[(frameIndex - 1).coerceAtLeast(0)]
+            val current = logarithmicFrames[frameIndex]
+            val next = logarithmicFrames[(frameIndex + 1).coerceAtMost(logarithmicFrames.lastIndex)]
+            DoubleArray(current.size) { bin ->
+                (previous[bin] + 2.0 * current[bin] + next[bin]) / 4.0
+            }
+        }
+        return scaleFramesPeak(smoothedFrames)
+    }
+
+    private fun scaleFramesPeak(frames: List<DoubleArray>): List<DoubleArray> {
+        val peak = frames.maxOf { frame -> frame.maxOrNull() ?: 0.0 }
+        require(peak.isFinite() && peak > 0.0) {
+            "Cannot normalize an aligned spectrogram with zero peak magnitude."
         }
         return frames.map { frame -> DoubleArray(frame.size) { frame[it] / peak } }
     }

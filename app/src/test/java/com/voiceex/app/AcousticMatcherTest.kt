@@ -34,6 +34,17 @@ class AcousticMatcherTest {
     }
 
     @Test
+    fun nearbyFrequenciesAreMoreSimilarThanDistantFrequencies() {
+        val reference = PcmAudio(16_000, voicedSignal(intArrayOf(320)))
+        val nearbyTone = PcmAudio(16_000, voicedSignal(intArrayOf(340)))
+        val distantTone = PcmAudio(16_000, voicedSignal(intArrayOf(620)))
+
+        val nearbyDistance = AcousticMatcher.distance(reference, nearbyTone)
+        assertTrue("Nearby tone distance was $nearbyDistance", nearbyDistance < 0.5)
+        assertTrue(nearbyDistance < AcousticMatcher.distance(reference, distantTone))
+    }
+
+    @Test
     fun spectrogramAlignmentRetainsFrequencyDifferences() {
         val reference = List(12) { doubleArrayOf(1.0, 0.0) }
         val comparison = List(12) { doubleArrayOf(0.0, 1.0) }
@@ -41,6 +52,17 @@ class AcousticMatcherTest {
         val aligned = AcousticMatcher.alignSpectrogramFrames(reference, comparison)
 
         assertEquals(1.0, aligned.distance, 0.000001)
+    }
+
+    @Test
+    fun quietSpectralBinsRemainVisibleAfterDynamicRangeCompression() {
+        val frames = List(12) { doubleArrayOf(1.0, 0.01, 0.0001) }
+
+        val aligned = AcousticMatcher.alignSpectrogramFrames(frames, frames)
+
+        assertEquals(1.0, aligned.referenceFrames[0][0], 0.000001)
+        assertEquals(0.5, aligned.referenceFrames[0][1], 0.000001)
+        assertEquals(0.0, aligned.referenceFrames[0][2], 0.000001)
     }
 
     @Test
@@ -82,6 +104,7 @@ class AcousticMatcherTest {
         val differentTone = PcmAudio(16_000, voicedSignal(intArrayOf(620), durationSeconds = 2))
 
         val distance = AcousticMatcher.distance(first, second)
+        assertTrue("Same-tone distance was $distance", distance < 0.1)
         assertTrue(distance < AcousticMatcher.distance(first, differentTone))
     }
 

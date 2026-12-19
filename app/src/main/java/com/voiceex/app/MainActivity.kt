@@ -4176,9 +4176,9 @@ private fun AcousticSpectrumDialog(
                     drawLine(Ink, Offset(left, bottom), Offset(right, bottom), strokeWidth = 1.5.dp.toPx())
                 }
                 Text(
-                    "Время: 0–${"%.2f".format(Locale.US, durationSeconds)} с · частота: 0–8 кГц. " +
-                        "Синий — эталон, красный — запись, фиолетовый — совпадение. Пики нормированы; " +
-                        "график целиком помещён по высоте.",
+                    "X — время: 0–${"%.2f".format(Locale.US, durationSeconds)} с; " +
+                        "Y — частота: 0–8 кГц. Интенсивность в логарифмическом масштабе (80 дБ). " +
+                        "Синий — эталон, красный — запись, фиолетовый — совпадение.",
                     color = Muted,
                     fontSize = 11.sp,
                 )
