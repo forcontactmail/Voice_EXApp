@@ -60,6 +60,23 @@ class AcousticMatcherTest {
     }
 
     @Test
+    fun distanceUsesThePeakNormalizedDtwAlignedSpectra() {
+        val first = PcmAudio(16_000, voicedSignal(intArrayOf(320, 620, 410)))
+        val second = PcmAudio(16_000, voicedSignal(intArrayOf(620, 320, 410), durationSeconds = 2))
+        val (firstSpectrum, secondSpectrum) = AcousticMatcher.alignedSpectra(first, second)
+        val normalizedFirst = AcousticMatcher.normalizeSpectrumPeak(firstSpectrum)
+        val normalizedSecond = AcousticMatcher.normalizeSpectrumPeak(secondSpectrum)
+        val expectedDistance = kotlin.math.sqrt(
+            normalizedFirst.indices.sumOf { index ->
+                (normalizedFirst[index] - normalizedSecond[index]) *
+                    (normalizedFirst[index] - normalizedSecond[index])
+            } / normalizedFirst.size,
+        )
+
+        assertEquals(expectedDistance, AcousticMatcher.distance(first, second), 0.000001)
+    }
+
+    @Test
     fun sameSteadyToneRemainsSimilarAtDifferentDurations() {
         val first = PcmAudio(16_000, voicedSignal(intArrayOf(320), durationSeconds = 1))
         val second = PcmAudio(16_000, voicedSignal(intArrayOf(320), durationSeconds = 2))

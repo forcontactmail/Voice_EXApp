@@ -26,12 +26,14 @@ internal object AcousticMatcher {
     private const val CEPSTRAL_COUNT = 13
 
     fun distance(first: PcmAudio, second: PcmAudio): Double {
-        val firstFeatures = features(resampleAndTrim(first))
-        val secondFeatures = features(resampleAndTrim(second))
-        require(firstFeatures.isNotEmpty() && secondFeatures.isNotEmpty()) {
-            "Audio must contain a voiced utterance."
+        val (firstSpectrum, secondSpectrum) = alignedSpectra(first, second)
+        val normalizedFirst = normalizeSpectrumPeak(firstSpectrum)
+        val normalizedSecond = normalizeSpectrumPeak(secondSpectrum)
+        var sumSquares = 0.0
+        for (index in normalizedFirst.indices) {
+            sumSquares += (normalizedFirst[index] - normalizedSecond[index]).pow(2)
         }
-        return alignFeatures(firstFeatures, secondFeatures).distance
+        return sqrt(sumSquares / normalizedFirst.size)
     }
 
     fun alignedSpectra(first: PcmAudio, second: PcmAudio): Pair<DoubleArray, DoubleArray> {
@@ -261,7 +263,6 @@ internal object AcousticMatcher {
     }
 
     private data class FeatureAlignment(
-        val distance: Double,
         val path: List<Pair<Int, Int>>,
     )
 
@@ -301,10 +302,7 @@ internal object AcousticMatcher {
             }
         }
         path.reverse()
-        return FeatureAlignment(
-            distance = (costs[rows][columns] / (rows + columns)).coerceAtLeast(0.0),
-            path = path,
-        )
+        return FeatureAlignment(path)
     }
 
     private fun frameDistance(first: DoubleArray, second: DoubleArray): Double {
