@@ -3703,7 +3703,7 @@ private fun VoicePracticeScreen(
                         val referenceAudio = state.acousticGraphReferenceAudio
                         val comparisonAudio = state.acousticGraphComparisonAudio
                         if (referenceAudio != null && comparisonAudio != null) {
-                            AcousticWaveformDialog(
+                            AcousticSpectrumDialog(
                                 referenceAudio = referenceAudio,
                                 comparisonAudio = comparisonAudio,
                                 onDismiss = { acousticGraphsOpen = false },
@@ -4092,24 +4092,20 @@ private fun VoicePracticeScreen(
 }
 
 @Composable
-private fun AcousticWaveformDialog(
+private fun AcousticSpectrumDialog(
     referenceAudio: PcmAudio,
     comparisonAudio: PcmAudio,
     onDismiss: () -> Unit,
 ) {
-    val referenceWaveform = remember(referenceAudio) { AcousticMatcher.waveform(referenceAudio) }
-    val comparisonWaveform = remember(comparisonAudio) { AcousticMatcher.waveform(comparisonAudio) }
-    val alignedComparison = remember(referenceWaveform, comparisonWaveform) {
-        AcousticMatcher.alignWaveformToReference(referenceWaveform, comparisonWaveform)
+    val alignedSpectra = remember(referenceAudio, comparisonAudio) {
+        AcousticMatcher.alignedSpectra(referenceAudio, comparisonAudio)
     }
-    val horizontalRange = maxOf(
-        referenceWaveform.durationSeconds,
-        alignedComparison.durationSeconds,
-    ).coerceAtLeast(1e-6)
-    val maxAmplitude = maxOf(
-        referenceWaveform.amplitudes.maxOrNull() ?: 0.0,
-        alignedComparison.amplitudes.maxOrNull() ?: 0.0,
-    ).coerceAtLeast(1e-9)
+    val normalizedSpectra = remember(alignedSpectra) {
+        AcousticMatcher.normalizeSpectrumPeak(alignedSpectra.first) to
+            AcousticMatcher.normalizeSpectrumPeak(alignedSpectra.second)
+    }
+    val referenceSpectrum = normalizedSpectra.first
+    val comparisonSpectrum = normalizedSpectra.second
     val referenceColor = Color(0xFF1976D2)
     val comparisonColor = Color(0xFFD84343)
 
@@ -4123,7 +4119,12 @@ private fun AcousticWaveformDialog(
                 modifier = Modifier.padding(20.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
-                Text("Сравнение звуковых огибающих", color = Ink, fontSize = 20.sp, fontWeight = FontWeight.SemiBold)
+                Text(
+                    "Спектры после временного выравнивания DTW",
+                    color = Ink,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
                 Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Box(Modifier.size(12.dp).background(referenceColor, RoundedCornerShape(6.dp)))
@@ -4135,7 +4136,7 @@ private fun AcousticWaveformDialog(
                     }
                 }
                 Text(
-                    "Огибающая амплитуды по времени; общий масштаб амплитуды для обоих графиков.",
+                    "Спектральные кадры выровнены по времени через DTW; максимумы нормированы к 1.",
                     color = Muted,
                     fontSize = 11.sp,
                     lineHeight = 16.sp,
@@ -4152,16 +4153,12 @@ private fun AcousticWaveformDialog(
                     drawLine(Ink, Offset(left, top), Offset(left, bottom), strokeWidth = 1.5.dp.toPx())
                     drawLine(Ink, Offset(left, bottom), Offset(right, bottom), strokeWidth = 1.5.dp.toPx())
 
-                    fun drawWaveform(
-                        values: DoubleArray,
-                        frameDurationSeconds: Double,
-                        color: Color,
-                    ) {
+                    fun drawSpectrum(values: DoubleArray, color: Color) {
                         val path = Path()
                         values.forEachIndexed { index, value ->
-                            val timeSeconds = frameDurationSeconds * index
-                            val x = left + (right - left) * (timeSeconds / horizontalRange).toFloat()
-                            val relativeMagnitude = (value / maxAmplitude).toFloat().coerceIn(0f, 1f)
+                            val x = left + (right - left) * index /
+                                values.lastIndex.coerceAtLeast(1)
+                            val relativeMagnitude = value.toFloat().coerceIn(0f, 1f)
                             val y = bottom - (bottom - top) * relativeMagnitude
                             if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
                         }
@@ -4172,32 +4169,11 @@ private fun AcousticWaveformDialog(
                         )
                     }
 
-                    drawWaveform(
-                        referenceWaveform.amplitudes,
-                        referenceWaveform.frameDurationSeconds,
-                        referenceColor,
-                    )
-                    drawWaveform(
-                        alignedComparison.amplitudes,
-                        alignedComparison.frameDurationSeconds,
-                        comparisonColor,
-                    )
+                    drawSpectrum(referenceSpectrum, referenceColor)
+                    drawSpectrum(comparisonSpectrum, comparisonColor)
                 }
                 Text(
-                    "Общие оси: 0–${"%.2f".format(Locale.US, horizontalRange)} с; амплитуда RMS",
-                    color = Muted,
-                    fontSize = 11.sp,
-                )
-                Text(
-                    "Начало каждой огибающей — начало произнесения. Проверяемая запись " +
-                        "растянута/сжата до длительности эталона (×${"%.3f".format(Locale.US, alignedComparison.timeScale)}); " +
-                        "максимум амплитуды совмещён (×${"%.3f".format(Locale.US, alignedComparison.amplitudeScale)}).",
-                    color = Ink,
-                    fontSize = 12.sp,
-                )
-                Text(
-                    "Площадь 1: ${"%.4f".format(Locale.US, referenceWaveform.area)} · " +
-                        "площадь 2 после выравнивания: ${"%.4f".format(Locale.US, alignedComparison.area)}",
+                    "Частота: 0–8 кГц · относительная амплитуда",
                     color = Muted,
                     fontSize = 11.sp,
                 )

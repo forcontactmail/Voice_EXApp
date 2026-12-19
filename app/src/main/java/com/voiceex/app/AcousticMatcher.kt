@@ -3,7 +3,6 @@ package com.voiceex.app
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
-import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.ln
 import kotlin.math.log10
@@ -18,27 +17,10 @@ internal data class PcmAudio(
     val samples: ShortArray,
 )
 
-internal data class AcousticWaveform(
-    val amplitudes: DoubleArray,
-    val durationSeconds: Double,
-    val area: Double,
-    val frameDurationSeconds: Double,
-)
-
-internal data class AlignedAcousticWaveform(
-    val amplitudes: DoubleArray,
-    val durationSeconds: Double,
-    val area: Double,
-    val timeScale: Double,
-    val amplitudeScale: Double,
-    val frameDurationSeconds: Double,
-)
-
 internal object AcousticMatcher {
     private const val TARGET_SAMPLE_RATE = 16_000
     private const val FRAME_SIZE = 400
     private const val FRAME_STEP = 160
-    private const val WAVEFORM_FRAME_SIZE = TARGET_SAMPLE_RATE / 100
     private const val FFT_SIZE = 512
     private const val MEL_FILTER_COUNT = 26
     private const val CEPSTRAL_COUNT = 13
@@ -49,91 +31,34 @@ internal object AcousticMatcher {
         require(firstFeatures.isNotEmpty() && secondFeatures.isNotEmpty()) {
             "Audio must contain a voiced utterance."
         }
-        return alignFeatures(firstFeatures, secondFeatures)
+        return alignFeatures(firstFeatures, secondFeatures).distance
     }
 
-    fun waveform(audio: PcmAudio): AcousticWaveform {
-        val samples = trimWaveformSilence(resample(audio))
-        val frameCount = (samples.size + WAVEFORM_FRAME_SIZE - 1) / WAVEFORM_FRAME_SIZE
-        val amplitudes = DoubleArray(frameCount) { frame ->
-            val start = frame * WAVEFORM_FRAME_SIZE
-            val end = minOf(start + WAVEFORM_FRAME_SIZE, samples.size)
-            var sumSquares = 0.0
-            for (index in start until end) sumSquares += samples[index] * samples[index]
-            sqrt(sumSquares / (end - start))
+    fun alignedSpectra(first: PcmAudio, second: PcmAudio): Pair<DoubleArray, DoubleArray> {
+        val firstSamples = resampleAndTrim(first)
+        val secondSamples = resampleAndTrim(second)
+        val firstFeatures = features(firstSamples)
+        val secondFeatures = features(secondSamples)
+        require(firstFeatures.isNotEmpty() && secondFeatures.isNotEmpty()) {
+            "Audio must contain a voiced utterance."
         }
-        val durationSeconds = samples.size.toDouble() / TARGET_SAMPLE_RATE
-        val area = amplitudes.indices.sumOf { frame ->
-            val frameSamples = minOf(WAVEFORM_FRAME_SIZE, samples.size - frame * WAVEFORM_FRAME_SIZE)
-            amplitudes[frame] * frameSamples / TARGET_SAMPLE_RATE
-        }
-        return AcousticWaveform(
-            amplitudes = amplitudes,
-            durationSeconds = durationSeconds,
-            area = area,
-            frameDurationSeconds = WAVEFORM_FRAME_SIZE.toDouble() / TARGET_SAMPLE_RATE,
-        )
-    }
 
-    fun alignWaveformToReference(
-        reference: AcousticWaveform,
-        comparison: AcousticWaveform,
-    ): AlignedAcousticWaveform {
-        require(reference.area.isFinite() && comparison.area.isFinite()) {
-            "Cannot align waveforms with invalid area."
+        val alignment = alignFeatures(firstFeatures, secondFeatures).path
+        val firstFrames = spectrumFrames(firstSamples)
+        val secondFrames = spectrumFrames(secondSamples)
+        val firstSpectrum = DoubleArray(FFT_SIZE / 2 + 1)
+        val secondSpectrum = DoubleArray(FFT_SIZE / 2 + 1)
+        alignment.forEach { (firstIndex, secondIndex) ->
+            for (bin in firstSpectrum.indices) {
+                firstSpectrum[bin] += firstFrames[firstIndex][bin]
+                secondSpectrum[bin] += secondFrames[secondIndex][bin]
+            }
         }
-        require(reference.area > 0.0 && comparison.area > 0.0 &&
-            reference.durationSeconds > 0.0 && comparison.durationSeconds > 0.0
-        ) {
-            "Cannot align waveforms with zero area or duration."
+        for (bin in firstSpectrum.indices) {
+            firstSpectrum[bin] /= alignment.size
+            secondSpectrum[bin] /= alignment.size
         }
-        require(reference.frameDurationSeconds > 0.0 && comparison.frameDurationSeconds > 0.0) {
-            "Cannot align waveforms with zero frame duration."
-        }
-        val referencePeak = reference.amplitudes.maxOrNull() ?: 0.0
-        val comparisonPeak = comparison.amplitudes.maxOrNull() ?: 0.0
-        require(referencePeak.isFinite() && comparisonPeak.isFinite() &&
-            referencePeak > 0.0 && comparisonPeak > 0.0
-        ) {
-            "Cannot align waveforms with zero or invalid peak amplitude."
-        }
-        val timeScale = reference.durationSeconds / comparison.durationSeconds
-        val frameDurationSeconds = reference.frameDurationSeconds
-        val frameCount = ceil(reference.durationSeconds / frameDurationSeconds)
-            .toInt()
-            .coerceAtLeast(1)
-        val timeAlignedAmplitudes = DoubleArray(frameCount) { index ->
-            val comparisonTime = index * frameDurationSeconds / timeScale
-            val sourcePosition = comparisonTime / comparison.frameDurationSeconds
-            val left = sourcePosition.toInt().coerceIn(0, comparison.amplitudes.lastIndex)
-            val right = (left + 1).coerceAtMost(comparison.amplitudes.lastIndex)
-            val fraction = (sourcePosition - left).coerceIn(0.0, 1.0)
-            comparison.amplitudes[left] * (1.0 - fraction) +
-                comparison.amplitudes[right] * fraction
-        }
-        val timeAlignedPeak = timeAlignedAmplitudes.maxOrNull() ?: 0.0
-        require(timeAlignedPeak.isFinite() && timeAlignedPeak > 0.0) {
-            "Cannot align waveforms with zero or invalid peak amplitude."
-        }
-        val amplitudeScale = referencePeak / timeAlignedPeak
-        val alignedAmplitudes = DoubleArray(timeAlignedAmplitudes.size) {
-            timeAlignedAmplitudes[it] * amplitudeScale
-        }
-        val area = alignedAmplitudes.indices.sumOf { index ->
-            val frameDuration = minOf(
-                frameDurationSeconds,
-                (reference.durationSeconds - index * frameDurationSeconds).coerceAtLeast(0.0),
-            )
-            alignedAmplitudes[index] * frameDuration
-        }
-        return AlignedAcousticWaveform(
-            amplitudes = alignedAmplitudes,
-            durationSeconds = reference.durationSeconds,
-            area = area,
-            timeScale = timeScale,
-            amplitudeScale = amplitudeScale,
-            frameDurationSeconds = frameDurationSeconds,
-        )
+        return firstSpectrum to secondSpectrum
     }
 
     fun errorScore(distance: Double): Double {
@@ -155,6 +80,15 @@ internal object AcousticMatcher {
         }
         for (bin in spectrum.indices) spectrum[bin] /= frames.size
         return spectrum
+    }
+
+    fun normalizeSpectrumPeak(spectrum: DoubleArray): DoubleArray {
+        require(spectrum.isNotEmpty() && spectrum.all { it.isFinite() && it >= 0.0 }) {
+            "Spectrum must contain finite, non-negative magnitudes."
+        }
+        val peak = spectrum.maxOrNull() ?: 0.0
+        require(peak > 0.0) { "Cannot normalize a spectrum with zero peak magnitude." }
+        return DoubleArray(spectrum.size) { spectrum[it] / peak }
     }
 
     fun toWavBytes(audio: PcmAudio): ByteArray {
@@ -271,38 +205,6 @@ internal object AcousticMatcher {
         }
     }
 
-    private fun trimWaveformSilence(samples: DoubleArray): DoubleArray {
-        require(samples.maxOf { kotlin.math.abs(it) } > 0.002) {
-            "No speech was detected in the audio."
-        }
-        val frameCount = (samples.size + WAVEFORM_FRAME_SIZE - 1) / WAVEFORM_FRAME_SIZE
-        val frameRms = DoubleArray(frameCount) { frame ->
-            val start = frame * WAVEFORM_FRAME_SIZE
-            val end = minOf(start + WAVEFORM_FRAME_SIZE, samples.size)
-            var sumSquares = 0.0
-            for (index in start until end) sumSquares += samples[index] * samples[index]
-            sqrt(sumSquares / (end - start))
-        }
-        val peakRms = frameRms.maxOrNull() ?: return samples
-        val initialFrameCount = minOf(frameCount, 10)
-        val initialNoiseFloor = frameRms.take(initialFrameCount).sorted()[initialFrameCount / 2]
-        val threshold = max(
-            peakRms * 0.06,
-            minOf(initialNoiseFloor * 3.0, peakRms * 0.5),
-        )
-        val onsetFrame = (0 until frameCount - 2).firstOrNull { frame ->
-            frameRms[frame] >= threshold &&
-                frameRms[frame + 1] >= threshold &&
-                frameRms[frame + 2] >= threshold
-        } ?: return samples
-        val endFrame = frameRms.indexOfLast { it >= threshold }
-        if (endFrame < onsetFrame) return samples
-        val startFrame = (onsetFrame - 2).coerceAtLeast(0)
-        val start = startFrame * WAVEFORM_FRAME_SIZE
-        val end = minOf((endFrame + 1) * WAVEFORM_FRAME_SIZE, samples.size)
-        return samples.copyOfRange(start, end)
-    }
-
     private fun features(samples: DoubleArray): List<DoubleArray> {
         if (samples.size < FRAME_SIZE) return emptyList()
         val filters = melFilters()
@@ -358,21 +260,51 @@ internal object AcousticMatcher {
         return frames
     }
 
-    private fun alignFeatures(first: List<DoubleArray>, second: List<DoubleArray>): Double {
+    private data class FeatureAlignment(
+        val distance: Double,
+        val path: List<Pair<Int, Int>>,
+    )
+
+    private fun alignFeatures(first: List<DoubleArray>, second: List<DoubleArray>): FeatureAlignment {
         val rows = first.size
         val columns = second.size
         val costs = Array(rows + 1) { DoubleArray(columns + 1) { Double.POSITIVE_INFINITY } }
+        val directions = Array(rows + 1) { ByteArray(columns + 1) }
         costs[0][0] = 0.0
         for (row in 1..rows) {
             for (column in 1..columns) {
-                costs[row][column] = frameDistance(first[row - 1], second[column - 1]) + minOf(
-                    costs[row - 1][column],
-                    costs[row][column - 1],
-                    costs[row - 1][column - 1],
-                )
+                val diagonal = costs[row - 1][column - 1]
+                val vertical = costs[row - 1][column]
+                val horizontal = costs[row][column - 1]
+                val (previous, direction) = when {
+                    diagonal <= vertical && diagonal <= horizontal -> diagonal to 0
+                    vertical <= horizontal -> vertical to 1
+                    else -> horizontal to 2
+                }
+                costs[row][column] = frameDistance(first[row - 1], second[column - 1]) + previous
+                directions[row][column] = direction.toByte()
             }
         }
-        return (costs[rows][columns] / (rows + columns)).coerceAtLeast(0.0)
+
+        val path = mutableListOf<Pair<Int, Int>>()
+        var row = rows
+        var column = columns
+        while (row > 0 && column > 0) {
+            path += (row - 1) to (column - 1)
+            when (directions[row][column].toInt()) {
+                0 -> {
+                    row--
+                    column--
+                }
+                1 -> row--
+                else -> column--
+            }
+        }
+        path.reverse()
+        return FeatureAlignment(
+            distance = (costs[rows][columns] / (rows + columns)).coerceAtLeast(0.0),
+            path = path,
+        )
     }
 
     private fun frameDistance(first: DoubleArray, second: DoubleArray): Double {

@@ -43,103 +43,20 @@ class AcousticMatcherTest {
     }
 
     @Test
-    fun waveformStartsAtSpeechOnsetInsteadOfRecordingStart() {
-        val noiseSignal = voicedSignal(intArrayOf(320))
-        val backgroundNoise = ShortArray(8_000) {
-            (noiseSignal[it] * 0.04).toInt().toShort()
-        }
-        val speech = voicedSignal(intArrayOf(320), durationSeconds = 1)
-        val recording = ShortArray(8_000 + speech.size)
-        backgroundNoise.copyInto(recording)
-        speech.copyInto(recording, destinationOffset = 8_000)
+    fun alignedSpectraUseDtwAndNormalizeBothPeaks() {
+        val reference = PcmAudio(16_000, voicedSignal(intArrayOf(320, 620, 410)))
+        val comparison = PcmAudio(16_000, voicedSignal(intArrayOf(620, 320, 410), durationSeconds = 2))
+        val (referenceSpectrum, comparisonSpectrum) = AcousticMatcher.alignedSpectra(reference, comparison)
 
-        val waveform = AcousticMatcher.waveform(PcmAudio(16_000, recording))
+        assertEquals(257, referenceSpectrum.size)
+        assertEquals(referenceSpectrum.size, comparisonSpectrum.size)
+        assertTrue(referenceSpectrum.all { it.isFinite() && it >= 0.0 })
+        assertTrue(comparisonSpectrum.all { it.isFinite() && it >= 0.0 })
 
-        assertEquals(1.0, waveform.durationSeconds, 0.03)
-        assertEquals(0.01, waveform.frameDurationSeconds, 0.000001)
-        assertTrue(waveform.amplitudes.first() > 0.0)
-    }
-
-    @Test
-    fun waveformIgnoresBriefPeakBeforeSpeechOnset() {
-        val transient = voicedSignal(intArrayOf(320)).copyOf(320)
-        val speech = voicedSignal(intArrayOf(320), durationSeconds = 1)
-        val speechOffset = transient.size + 3_200
-        val recording = ShortArray(speechOffset + speech.size)
-        transient.copyInto(recording)
-        speech.copyInto(recording, destinationOffset = speechOffset)
-
-        val waveform = AcousticMatcher.waveform(PcmAudio(16_000, recording))
-
-        assertEquals(1.02, waveform.durationSeconds, 0.02)
-        assertEquals(0.0, waveform.amplitudes[0], 0.000001)
-        assertTrue(waveform.amplitudes[2] > waveform.amplitudes[0])
-    }
-
-    @Test
-    fun waveformAlignmentCompressesToReferenceDurationAndMatchesPeak() {
-        val reference = AcousticWaveform(
-            amplitudes = doubleArrayOf(0.1, 0.8),
-            durationSeconds = 0.02,
-            area = 0.009,
-            frameDurationSeconds = 0.01,
-        )
-        val comparison = AcousticWaveform(
-            amplitudes = doubleArrayOf(0.2, 0.3, 0.4, 0.6),
-            durationSeconds = 0.04,
-            area = 0.015,
-            frameDurationSeconds = 0.01,
-        )
-
-        val aligned = AcousticMatcher.alignWaveformToReference(reference, comparison)
-
-        assertEquals(reference.durationSeconds, aligned.durationSeconds, 0.000001)
-        assertEquals(0.5, aligned.timeScale, 0.000001)
-        assertEquals(
-            reference.amplitudes.maxOrNull() ?: 0.0,
-            aligned.amplitudes.maxOrNull() ?: 0.0,
-            0.000001,
-        )
-        assertEquals(2.0, aligned.amplitudeScale, 0.000001)
-    }
-
-    @Test
-    fun waveformAlignmentStretchesToReferenceDurationAndMatchesPeak() {
-        val reference = AcousticWaveform(
-            amplitudes = doubleArrayOf(0.1, 0.8, 0.4, 0.2),
-            durationSeconds = 0.04,
-            area = 0.015,
-            frameDurationSeconds = 0.01,
-        )
-        val comparison = AcousticWaveform(
-            amplitudes = doubleArrayOf(0.2, 0.4),
-            durationSeconds = 0.02,
-            area = 0.006,
-            frameDurationSeconds = 0.01,
-        )
-
-        val aligned = AcousticMatcher.alignWaveformToReference(reference, comparison)
-
-        assertEquals(reference.durationSeconds, aligned.durationSeconds, 0.000001)
-        assertEquals(2.0, aligned.timeScale, 0.000001)
-        assertEquals(4, aligned.amplitudes.size)
-        assertEquals(
-            reference.amplitudes.maxOrNull() ?: 0.0,
-            aligned.amplitudes.maxOrNull() ?: 0.0,
-            0.000001,
-        )
-    }
-
-    @Test
-    fun waveformPreservesNaturalDurationAfterOnsetTrimming() {
-        val short = AcousticMatcher.waveform(
-            PcmAudio(16_000, voicedSignal(intArrayOf(320), durationSeconds = 1)),
-        )
-        val long = AcousticMatcher.waveform(
-            PcmAudio(16_000, voicedSignal(intArrayOf(320), durationSeconds = 2)),
-        )
-
-        assertEquals(2.0, long.durationSeconds / short.durationSeconds, 0.02)
+        val normalizedReference = AcousticMatcher.normalizeSpectrumPeak(referenceSpectrum)
+        val normalizedComparison = AcousticMatcher.normalizeSpectrumPeak(comparisonSpectrum)
+        assertEquals(1.0, normalizedReference.maxOrNull() ?: 0.0, 0.000001)
+        assertEquals(1.0, normalizedComparison.maxOrNull() ?: 0.0, 0.000001)
     }
 
     @Test
