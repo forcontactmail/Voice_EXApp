@@ -99,6 +99,7 @@ import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.ContextCompat
 import java.util.Locale
@@ -4097,15 +4098,12 @@ private fun AcousticSpectrumDialog(
     comparisonAudio: PcmAudio,
     onDismiss: () -> Unit,
 ) {
-    val alignedSpectra = remember(referenceAudio, comparisonAudio) {
-        AcousticMatcher.alignedSpectra(referenceAudio, comparisonAudio)
+    val alignment = remember(referenceAudio, comparisonAudio) {
+        AcousticMatcher.alignSpectrograms(referenceAudio, comparisonAudio)
     }
-    val normalizedSpectra = remember(alignedSpectra) {
-        AcousticMatcher.normalizeSpectrumPeak(alignedSpectra.referenceSpectrum) to
-            AcousticMatcher.normalizeSpectrumPeak(alignedSpectra.comparisonSpectrum)
-    }
-    val referenceSpectrum = normalizedSpectra.first
-    val comparisonSpectrum = normalizedSpectra.second
+    val frameCount = alignment.referenceFrames.size
+    val binCount = alignment.referenceFrames.first().size
+    val durationSeconds = frameCount * alignment.frameDurationSeconds
     val referenceColor = Color(0xFF1976D2)
     val comparisonColor = Color(0xFFD84343)
 
@@ -4120,7 +4118,7 @@ private fun AcousticSpectrumDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    "Спектры после временного выравнивания DTW",
+                    "Спектрограммы после выравнивания по площади",
                     color = Ink,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -4136,9 +4134,9 @@ private fun AcousticSpectrumDialog(
                     }
                 }
                 Text(
-                    "Проверяемая запись растянута/сжата по спектральным кадрам ×" +
-                        "${"%.2f".format(Locale.US, alignedSpectra.comparisonTimeScale)} до длительности эталона; " +
-                        "кадры выровнены DTW, максимумы нормированы к 1.",
+                    "Масштаб времени: ×${"%.3f".format(Locale.US, alignment.timeScale)}; " +
+                        "сдвиг: ${"%.3f".format(Locale.US, alignment.offsetFrames * alignment.frameDurationSeconds)} с; " +
+                        "площадь совпадения: ${"%.3f".format(Locale.US, alignment.overlapArea)}.",
                     color = Muted,
                     fontSize = 11.sp,
                     lineHeight = 16.sp,
@@ -4148,34 +4146,39 @@ private fun AcousticSpectrumDialog(
                     val right = size.width - 8.dp.toPx()
                     val top = 8.dp.toPx()
                     val bottom = size.height - 18.dp.toPx()
+                    drawRect(Color.Black, Offset(left, top), Size(right - left, bottom - top))
+                    val frameWidth = (right - left) / frameCount
+                    val binHeight = (bottom - top) / binCount
+                    for (frameIndex in 0 until frameCount) {
+                        val x = left + frameWidth * frameIndex
+                        for (bin in 0 until binCount) {
+                            val referenceMagnitude =
+                                alignment.referenceFrames[frameIndex][bin].toFloat().coerceIn(0f, 1f)
+                            val comparisonMagnitude =
+                                alignment.comparisonFrames[frameIndex][bin].toFloat().coerceIn(0f, 1f)
+                            val y = bottom - binHeight * (bin + 1)
+                            drawRect(
+                                color = Color(
+                                    red = comparisonMagnitude,
+                                    green = 0f,
+                                    blue = referenceMagnitude,
+                                ),
+                                topLeft = Offset(x, y),
+                                size = Size(frameWidth + 0.5f, binHeight + 0.5f),
+                            )
+                        }
+                    }
                     for (step in 0..4) {
                         val y = top + (bottom - top) * step / 4
-                        drawLine(Line, Offset(left, y), Offset(right, y), strokeWidth = 1.dp.toPx())
+                        drawLine(Line, Offset(left, y), Offset(right, y), strokeWidth = 0.5.dp.toPx())
                     }
                     drawLine(Ink, Offset(left, top), Offset(left, bottom), strokeWidth = 1.5.dp.toPx())
                     drawLine(Ink, Offset(left, bottom), Offset(right, bottom), strokeWidth = 1.5.dp.toPx())
-
-                    fun drawSpectrum(values: DoubleArray, color: Color) {
-                        val path = Path()
-                        values.forEachIndexed { index, value ->
-                            val x = left + (right - left) * index /
-                                values.lastIndex.coerceAtLeast(1)
-                            val relativeMagnitude = value.toFloat().coerceIn(0f, 1f)
-                            val y = bottom - (bottom - top) * relativeMagnitude
-                            if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
-                        }
-                        drawPath(
-                            path = path,
-                            color = color,
-                            style = Stroke(width = 2.dp.toPx(), cap = StrokeCap.Round),
-                        )
-                    }
-
-                    drawSpectrum(referenceSpectrum, referenceColor)
-                    drawSpectrum(comparisonSpectrum, comparisonColor)
                 }
                 Text(
-                    "Частота: 0–8 кГц · относительная амплитуда",
+                    "Время: 0–${"%.2f".format(Locale.US, durationSeconds)} с · частота: 0–8 кГц. " +
+                        "Синий — эталон, красный — запись, фиолетовый — совпадение. Пики нормированы; " +
+                        "график целиком помещён по высоте.",
                     color = Muted,
                     fontSize = 11.sp,
                 )

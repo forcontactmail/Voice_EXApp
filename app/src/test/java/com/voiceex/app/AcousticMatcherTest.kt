@@ -34,51 +34,45 @@ class AcousticMatcherTest {
     }
 
     @Test
-    fun spectraShareFrequencyBinsAndLocateDifferentTones() {
-        val first = AcousticMatcher.spectrum(PcmAudio(16_000, voicedSignal(intArrayOf(320))))
-        val second = AcousticMatcher.spectrum(PcmAudio(16_000, voicedSignal(intArrayOf(620))))
+    fun spectrogramAlignmentRetainsFrequencyDifferences() {
+        val reference = List(12) { doubleArrayOf(1.0, 0.0) }
+        val comparison = List(12) { doubleArrayOf(0.0, 1.0) }
 
-        assertEquals(first.size, second.size)
-        assertTrue(first.indices.maxBy { first[it] } != second.indices.maxBy { second[it] })
+        val aligned = AcousticMatcher.alignSpectrogramFrames(reference, comparison)
+
+        assertEquals(1.0, aligned.distance, 0.000001)
     }
 
     @Test
-    fun alignedSpectraUseDtwAndNormalizeBothPeaks() {
-        val reference = PcmAudio(16_000, voicedSignal(intArrayOf(320, 620, 410)))
-        val comparison = PcmAudio(16_000, voicedSignal(intArrayOf(620, 320, 410), durationSeconds = 2))
-        val aligned = AcousticMatcher.alignedSpectra(reference, comparison)
-        val referenceSpectrum = aligned.referenceSpectrum
-        val comparisonSpectrum = aligned.comparisonSpectrum
+    fun spectrogramAlignmentFindsFourTimesDurationForShortRecording() {
+        val comparisonProfile = doubleArrayOf(0.15, 0.45, 0.9, 0.3, 0.1, 0.7, 0.25, 1.0, 0.55, 0.2)
+        val reference = List(40) { index ->
+            doubleArrayOf(0.1 + comparisonProfile[index / 4] * 0.9)
+        }
+        val comparison = comparisonProfile.map { doubleArrayOf(it) }
 
-        assertEquals(257, referenceSpectrum.size)
-        assertEquals(referenceSpectrum.size, comparisonSpectrum.size)
-        assertEquals(0.5, aligned.comparisonTimeScale, 0.01)
-        assertTrue(referenceSpectrum.all { it.isFinite() && it >= 0.0 })
-        assertTrue(comparisonSpectrum.all { it.isFinite() && it >= 0.0 })
+        val aligned = AcousticMatcher.alignSpectrogramFrames(reference, comparison)
 
-        val normalizedReference = AcousticMatcher.normalizeSpectrumPeak(referenceSpectrum)
-        val normalizedComparison = AcousticMatcher.normalizeSpectrumPeak(comparisonSpectrum)
-        assertEquals(1.0, normalizedReference.maxOrNull() ?: 0.0, 0.000001)
-        assertEquals(1.0, normalizedComparison.maxOrNull() ?: 0.0, 0.000001)
+        assertTrue(aligned.timeScale in 3.8..4.6)
+        assertEquals(40, aligned.comparisonFrames.size)
+        assertEquals(1.0, aligned.referenceFrames.maxOf { it.maxOrNull() ?: 0.0 }, 0.000001)
+        assertEquals(1.0, aligned.comparisonFrames.maxOf { it.maxOrNull() ?: 0.0 }, 0.000001)
     }
 
     @Test
-    fun distanceUsesThePeakNormalizedDtwAlignedSpectra() {
-        val first = PcmAudio(16_000, voicedSignal(intArrayOf(320, 620, 410)))
-        val second = PcmAudio(16_000, voicedSignal(intArrayOf(620, 320, 410), durationSeconds = 2))
-        val aligned = AcousticMatcher.alignedSpectra(first, second)
-        val firstSpectrum = aligned.referenceSpectrum
-        val secondSpectrum = aligned.comparisonSpectrum
-        val normalizedFirst = AcousticMatcher.normalizeSpectrumPeak(firstSpectrum)
-        val normalizedSecond = AcousticMatcher.normalizeSpectrumPeak(secondSpectrum)
-        val expectedDistance = kotlin.math.sqrt(
-            normalizedFirst.indices.sumOf { index ->
-                (normalizedFirst[index] - normalizedSecond[index]) *
-                    (normalizedFirst[index] - normalizedSecond[index])
-            } / normalizedFirst.size,
-        )
+    fun spectrogramAlignmentFindsStartOffset() {
+        val profile = doubleArrayOf(0.2, 0.6, 1.0, 0.7, 0.3)
+        val reference = List(20) { index ->
+            doubleArrayOf(profile.getOrElse(index - 7) { 0.0 })
+        }
+        val comparison = List(20) { index ->
+            doubleArrayOf(profile.getOrElse(index - 10) { 0.0 })
+        }
 
-        assertEquals(expectedDistance, AcousticMatcher.distance(first, second), 0.000001)
+        val aligned = AcousticMatcher.alignSpectrogramFrames(reference, comparison)
+
+        assertEquals(-3, aligned.offsetFrames)
+        assertEquals(0.0, aligned.distance, 0.000001)
     }
 
     @Test

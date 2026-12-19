@@ -3,12 +3,9 @@ package com.voiceex.app
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.PI
+import kotlin.math.ceil
 import kotlin.math.cos
-import kotlin.math.ln
-import kotlin.math.log10
-import kotlin.math.max
 import kotlin.math.min
-import kotlin.math.pow
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -17,10 +14,14 @@ internal data class PcmAudio(
     val samples: ShortArray,
 )
 
-internal data class AlignedSpectra(
-    val referenceSpectrum: DoubleArray,
-    val comparisonSpectrum: DoubleArray,
-    val comparisonTimeScale: Double,
+internal data class AlignedSpectrogram(
+    val referenceFrames: List<DoubleArray>,
+    val comparisonFrames: List<DoubleArray>,
+    val frameDurationSeconds: Double,
+    val timeScale: Double,
+    val offsetFrames: Int,
+    val overlapArea: Double,
+    val distance: Double,
 )
 
 internal object AcousticMatcher {
@@ -28,47 +29,99 @@ internal object AcousticMatcher {
     private const val FRAME_SIZE = 400
     private const val FRAME_STEP = 160
     private const val FFT_SIZE = 512
-    private const val MEL_FILTER_COUNT = 26
-    private const val CEPSTRAL_COUNT = 13
+    private const val MIN_TIME_SCALE = 0.125
+    private const val MAX_TIME_SCALE = 8.0
 
     fun distance(first: PcmAudio, second: PcmAudio): Double {
-        val aligned = alignedSpectra(first, second)
-        val normalizedFirst = normalizeSpectrumPeak(aligned.referenceSpectrum)
-        val normalizedSecond = normalizeSpectrumPeak(aligned.comparisonSpectrum)
-        var sumSquares = 0.0
-        for (index in normalizedFirst.indices) {
-            sumSquares += (normalizedFirst[index] - normalizedSecond[index]).pow(2)
-        }
-        return sqrt(sumSquares / normalizedFirst.size)
+        return alignSpectrograms(first, second).distance
     }
 
-    fun alignedSpectra(first: PcmAudio, second: PcmAudio): AlignedSpectra {
-        val firstSamples = resampleAndTrim(first)
-        val secondSamples = resampleAndTrim(second)
-        val firstFeatures = features(firstSamples)
-        val secondFeatures = features(secondSamples)
-        require(firstFeatures.isNotEmpty() && secondFeatures.isNotEmpty()) {
-            "Audio must contain a voiced utterance."
+    fun alignSpectrograms(first: PcmAudio, second: PcmAudio): AlignedSpectrogram =
+        alignSpectrogramFrames(
+            reference = spectrumFrames(resampleAndTrim(first)),
+            comparison = spectrumFrames(resampleAndTrim(second)),
+        )
+
+    internal fun alignSpectrogramFrames(
+        reference: List<DoubleArray>,
+        comparison: List<DoubleArray>,
+    ): AlignedSpectrogram {
+        require(reference.isNotEmpty() && comparison.isNotEmpty()) {
+            "Cannot align an empty spectrogram."
+        }
+        val frequencyBins = reference.first().size
+        require(frequencyBins > 0 && reference.all { it.size == frequencyBins } &&
+            comparison.all { it.size == frequencyBins }
+        ) {
+            "Spectrogram frames must have the same frequency bins."
+        }
+        require(reference.all { frame -> frame.all { it.isFinite() && it >= 0.0 } } &&
+            comparison.all { frame -> frame.all { it.isFinite() && it >= 0.0 } }
+        ) {
+            "Spectrogram magnitudes must be finite and non-negative."
         }
 
-        val timeScale = firstFeatures.size.toDouble() / secondFeatures.size
-        val alignedSecondFeatures = resampleFrames(secondFeatures, firstFeatures.size)
-        val firstFrames = spectrumFrames(firstSamples)
-        val secondFrames = resampleFrames(spectrumFrames(secondSamples), firstFrames.size)
-        val alignment = alignFeatures(firstFeatures, alignedSecondFeatures).path
-        val firstSpectrum = DoubleArray(FFT_SIZE / 2 + 1)
-        val secondSpectrum = DoubleArray(FFT_SIZE / 2 + 1)
-        alignment.forEach { (firstIndex, secondIndex) ->
-            for (bin in firstSpectrum.indices) {
-                firstSpectrum[bin] += firstFrames[firstIndex][bin]
-                secondSpectrum[bin] += secondFrames[secondIndex][bin]
+        val normalizedReference = normalizeFramesPeak(reference)
+        val normalizedComparison = normalizeFramesPeak(comparison)
+        val durationScale = (reference.size.toDouble() / comparison.size)
+            .coerceIn(MIN_TIME_SCALE, MAX_TIME_SCALE)
+
+        var best = findBestOffset(normalizedReference, normalizedComparison, 1.0)
+        val ratioCandidate = findBestOffset(normalizedReference, normalizedComparison, durationScale)
+        if (isBetterAlignment(ratioCandidate, best, durationScale)) best = ratioCandidate
+
+        var scaleStep = 2.0
+        for (iteration in 0 until 32) {
+            if (scaleStep < 1.002) break
+            val candidates = listOf(
+                (best.timeScale / scaleStep).coerceIn(MIN_TIME_SCALE, MAX_TIME_SCALE),
+                (best.timeScale * scaleStep).coerceIn(MIN_TIME_SCALE, MAX_TIME_SCALE),
+            ).distinct().map { scale ->
+                findBestOffset(normalizedReference, normalizedComparison, scale)
+            }
+            val improved = candidates.filter { isBetterAlignment(it, best, durationScale) }
+                .maxWithOrNull(
+                    compareBy<AlignmentCandidate> { it.overlapScore }
+                        .thenBy { -kotlin.math.abs(it.timeScale - durationScale) },
+                )
+            if (improved != null) {
+                best = improved
+            } else {
+                scaleStep = sqrt(scaleStep)
             }
         }
-        for (bin in firstSpectrum.indices) {
-            firstSpectrum[bin] /= alignment.size
-            secondSpectrum[bin] /= alignment.size
+
+        val alignedComparison = alignFramesToReference(
+            normalizedComparison,
+            reference.size,
+            best.offsetFrames,
+            best.timeScale,
+        )
+        val alignedComparisonNormalized = normalizeFramesPeak(alignedComparison)
+        var overlapArea = 0.0
+        var unionArea = 0.0
+        for (frameIndex in normalizedReference.indices) {
+            for (bin in 0 until frequencyBins) {
+                val referenceMagnitude = normalizedReference[frameIndex][bin]
+                val comparisonMagnitude = alignedComparisonNormalized[frameIndex][bin]
+                overlapArea += min(referenceMagnitude, comparisonMagnitude)
+                unionArea += maxOf(referenceMagnitude, comparisonMagnitude)
+            }
         }
-        return AlignedSpectra(firstSpectrum, secondSpectrum, timeScale)
+        val distance = if (unionArea > 0.0) {
+            (1.0 - overlapArea / unionArea).coerceIn(0.0, 1.0)
+        } else {
+            1.0
+        }
+        return AlignedSpectrogram(
+            referenceFrames = normalizedReference,
+            comparisonFrames = alignedComparisonNormalized,
+            frameDurationSeconds = FRAME_STEP.toDouble() / TARGET_SAMPLE_RATE,
+            timeScale = best.timeScale,
+            offsetFrames = best.offsetFrames,
+            overlapArea = overlapArea,
+            distance = distance,
+        )
     }
 
     fun errorScore(distance: Double): Double {
@@ -79,26 +132,6 @@ internal object AcousticMatcher {
     fun isMatch(distance: Double, tolerance: Int): Boolean {
         require(tolerance in 0..10)
         return errorScore(distance) <= tolerance
-    }
-
-    fun spectrum(audio: PcmAudio): DoubleArray {
-        val samples = resampleAndTrim(audio)
-        val frames = spectrumFrames(samples)
-        val spectrum = DoubleArray(FFT_SIZE / 2 + 1)
-        frames.forEach { frame ->
-            for (bin in spectrum.indices) spectrum[bin] += frame[bin]
-        }
-        for (bin in spectrum.indices) spectrum[bin] /= frames.size
-        return spectrum
-    }
-
-    fun normalizeSpectrumPeak(spectrum: DoubleArray): DoubleArray {
-        require(spectrum.isNotEmpty() && spectrum.all { it.isFinite() && it >= 0.0 }) {
-            "Spectrum must contain finite, non-negative magnitudes."
-        }
-        val peak = spectrum.maxOrNull() ?: 0.0
-        require(peak > 0.0) { "Cannot normalize a spectrum with zero peak magnitude." }
-        return DoubleArray(spectrum.size) { spectrum[it] / peak }
     }
 
     fun toWavBytes(audio: PcmAudio): ByteArray {
@@ -215,41 +248,6 @@ internal object AcousticMatcher {
         }
     }
 
-    private fun features(samples: DoubleArray): List<DoubleArray> {
-        if (samples.size < FRAME_SIZE) return emptyList()
-        val filters = melFilters()
-        val frames = mutableListOf<DoubleArray>()
-        var offset = 0
-        while (offset + FRAME_SIZE <= samples.size) {
-            val real = DoubleArray(FFT_SIZE)
-            val imaginary = DoubleArray(FFT_SIZE)
-            for (index in 0 until FRAME_SIZE) {
-                val sample = samples[offset + index]
-                real[index] = sample * (0.54 - 0.46 * cos(2.0 * PI * index / (FRAME_SIZE - 1)))
-            }
-            fft(real, imaginary)
-            val power = DoubleArray(FFT_SIZE / 2 + 1) { bin ->
-                (real[bin] * real[bin] + imaginary[bin] * imaginary[bin]) / FFT_SIZE
-            }
-            val logMels = DoubleArray(MEL_FILTER_COUNT) { filterIndex ->
-                val filter = filters[filterIndex]
-                var sum = 0.0
-                for (bin in filter.indices) sum += power[bin] * filter[bin]
-                ln(max(sum, 1e-12))
-            }
-            frames += DoubleArray(CEPSTRAL_COUNT) { coefficient ->
-                var value = 0.0
-                for (filterIndex in logMels.indices) {
-                    value += logMels[filterIndex] *
-                        cos(PI * coefficient * (filterIndex + 0.5) / MEL_FILTER_COUNT)
-                }
-                value / MEL_FILTER_COUNT
-            }
-            offset += FRAME_STEP
-        }
-        return frames
-    }
-
     private fun spectrumFrames(samples: DoubleArray): List<DoubleArray> {
         val frames = mutableListOf<DoubleArray>()
         var offset = 0
@@ -270,94 +268,94 @@ internal object AcousticMatcher {
         return frames
     }
 
-    private fun resampleFrames(frames: List<DoubleArray>, targetSize: Int): List<DoubleArray> {
-        require(frames.isNotEmpty() && targetSize > 0) {
-            "Cannot align an empty spectral frame sequence."
-        }
-        if (frames.size == targetSize) return frames
-        return List(targetSize) { targetIndex ->
-            val sourcePosition = targetIndex.toDouble() * (frames.size - 1) /
-                (targetSize - 1).coerceAtLeast(1)
-            val left = sourcePosition.toInt().coerceIn(0, frames.lastIndex)
-            val right = (left + 1).coerceAtMost(frames.lastIndex)
-            val fraction = sourcePosition - left
-            DoubleArray(frames.first().size) { bin ->
-                frames[left][bin] * (1.0 - fraction) + frames[right][bin] * fraction
-            }
-        }
-    }
-
-    private data class FeatureAlignment(
-        val path: List<Pair<Int, Int>>,
+    private data class AlignmentCandidate(
+        val timeScale: Double,
+        val offsetFrames: Int,
+        val overlapArea: Double,
+        val overlapScore: Double,
     )
 
-    private fun alignFeatures(first: List<DoubleArray>, second: List<DoubleArray>): FeatureAlignment {
-        val rows = first.size
-        val columns = second.size
-        val costs = Array(rows + 1) { DoubleArray(columns + 1) { Double.POSITIVE_INFINITY } }
-        val directions = Array(rows + 1) { ByteArray(columns + 1) }
-        costs[0][0] = 0.0
-        for (row in 1..rows) {
-            for (column in 1..columns) {
-                val diagonal = costs[row - 1][column - 1]
-                val vertical = costs[row - 1][column]
-                val horizontal = costs[row][column - 1]
-                val (previous, direction) = when {
-                    diagonal <= vertical && diagonal <= horizontal -> diagonal to 0
-                    vertical <= horizontal -> vertical to 1
-                    else -> horizontal to 2
-                }
-                costs[row][column] = frameDistance(first[row - 1], second[column - 1]) + previous
-                directions[row][column] = direction.toByte()
-            }
+    private fun normalizeFramesPeak(frames: List<DoubleArray>): List<DoubleArray> {
+        require(frames.isNotEmpty()) { "Cannot normalize an empty spectrogram." }
+        val peak = frames.maxOf { frame -> frame.maxOrNull() ?: 0.0 }
+        require(peak.isFinite() && peak > 0.0) {
+            "Cannot normalize a spectrogram with zero peak magnitude."
         }
-
-        val path = mutableListOf<Pair<Int, Int>>()
-        var row = rows
-        var column = columns
-        while (row > 0 && column > 0) {
-            path += (row - 1) to (column - 1)
-            when (directions[row][column].toInt()) {
-                0 -> {
-                    row--
-                    column--
-                }
-                1 -> row--
-                else -> column--
-            }
-        }
-        path.reverse()
-        return FeatureAlignment(path)
+        return frames.map { frame -> DoubleArray(frame.size) { frame[it] / peak } }
     }
 
-    private fun frameDistance(first: DoubleArray, second: DoubleArray): Double {
-        var sum = 0.0
-        for (index in 1 until CEPSTRAL_COUNT) {
-            sum += (first[index] - second[index]).pow(2)
+    private fun findBestOffset(
+        reference: List<DoubleArray>,
+        comparison: List<DoubleArray>,
+        timeScale: Double,
+    ): AlignmentCandidate {
+        val referenceArea = reference.sumOf { frame -> frame.sum() }
+        val scaledComparisonArea = comparison.sumOf { frame -> frame.sum() } * timeScale
+        val maxOffset = (reference.size + ceil(comparison.size * timeScale))
+            .toInt()
+            .coerceAtMost(20_000)
+        fun candidateAt(offset: Int): AlignmentCandidate {
+            var commonArea = 0.0
+            for (referenceIndex in reference.indices) {
+                val comparisonPosition = (referenceIndex - offset) / timeScale
+                if (comparisonPosition !in 0.0..comparison.lastIndex.toDouble()) continue
+                val left = comparisonPosition.toInt()
+                val right = (left + 1).coerceAtMost(comparison.lastIndex)
+                val fraction = comparisonPosition - left
+                for (bin in reference[referenceIndex].indices) {
+                    val comparisonMagnitude = comparison[left][bin] * (1.0 - fraction) +
+                        comparison[right][bin] * fraction
+                    commonArea += min(reference[referenceIndex][bin], comparisonMagnitude)
+                }
+            }
+            val unionArea = referenceArea + scaledComparisonArea - commonArea
+            val overlapScore = if (unionArea > 0.0) commonArea / unionArea else 0.0
+            return AlignmentCandidate(timeScale, offset, commonArea, overlapScore)
         }
-        return sqrt(sum / (CEPSTRAL_COUNT - 1))
+
+        var best = candidateAt(-maxOffset)
+        for (offset in -maxOffset..reference.lastIndex step 8) {
+            val candidate = candidateAt(offset)
+            if (isBetterAlignment(candidate, best, timeScale)) best = candidate
+        }
+        val refineStart = (best.offsetFrames - 8).coerceAtLeast(-maxOffset)
+        val refineEnd = (best.offsetFrames + 8).coerceAtMost(reference.lastIndex)
+        for (offset in refineStart..refineEnd) {
+            val candidate = candidateAt(offset)
+            if (isBetterAlignment(candidate, best, timeScale)) best = candidate
+        }
+        return best
     }
 
-    private fun melFilters(): Array<DoubleArray> {
-        fun toMel(hertz: Double) = 2595.0 * log10(1.0 + hertz / 700.0)
-        fun toHertz(mel: Double) = 700.0 * (10.0.pow(mel / 2595.0) - 1.0)
+    private fun isBetterAlignment(
+        candidate: AlignmentCandidate,
+        current: AlignmentCandidate,
+        durationScale: Double,
+    ): Boolean {
+        if (candidate.overlapScore > current.overlapScore + 1e-9) return true
+        if (kotlin.math.abs(candidate.overlapScore - current.overlapScore) > 1e-9) return false
+        val candidateScaleDistance = kotlin.math.abs(candidate.timeScale - durationScale)
+        val currentScaleDistance = kotlin.math.abs(current.timeScale - durationScale)
+        return candidateScaleDistance < currentScaleDistance - 1e-9 ||
+            (kotlin.math.abs(candidateScaleDistance - currentScaleDistance) <= 1e-9 &&
+                kotlin.math.abs(candidate.offsetFrames) < kotlin.math.abs(current.offsetFrames))
+    }
 
-        val minimumMel = toMel(80.0)
-        val maximumMel = toMel(TARGET_SAMPLE_RATE / 2.0)
-        val points = DoubleArray(MEL_FILTER_COUNT + 2) { index ->
-            toHertz(minimumMel + (maximumMel - minimumMel) * index / (MEL_FILTER_COUNT + 1))
-        }
-        return Array(MEL_FILTER_COUNT) { filter ->
-            val left = points[filter]
-            val center = points[filter + 1]
-            val right = points[filter + 2]
-            DoubleArray(FFT_SIZE / 2 + 1) { bin ->
-                val hertz = bin * TARGET_SAMPLE_RATE.toDouble() / FFT_SIZE
-                when {
-                    hertz < left || hertz > right -> 0.0
-                    hertz <= center -> (hertz - left) / (center - left)
-                    else -> (right - hertz) / (right - center)
-                }
+    private fun alignFramesToReference(
+        comparison: List<DoubleArray>,
+        referenceFrameCount: Int,
+        offsetFrames: Int,
+        timeScale: Double,
+    ): List<DoubleArray> = List(referenceFrameCount) { referenceIndex ->
+        val comparisonPosition = (referenceIndex - offsetFrames) / timeScale
+        if (comparisonPosition !in 0.0..comparison.lastIndex.toDouble()) {
+            DoubleArray(comparison.first().size)
+        } else {
+            val left = comparisonPosition.toInt()
+            val right = (left + 1).coerceAtMost(comparison.lastIndex)
+            val fraction = comparisonPosition - left
+            DoubleArray(comparison.first().size) { bin ->
+                comparison[left][bin] * (1.0 - fraction) + comparison[right][bin] * fraction
             }
         }
     }
