@@ -24,7 +24,7 @@ import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.sqrt
 
-internal class AcousticVoiceMatcher(context: Context) {
+internal class AcousticVoiceMatcher(context: Context, engineName: String? = null) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
     private val executor = Executors.newSingleThreadExecutor()
@@ -37,10 +37,13 @@ internal class AcousticVoiceMatcher(context: Context) {
     @Volatile private var playbackPlayer: MediaPlayer? = null
     @Volatile private var playbackFile: File? = null
     @Volatile private var initializationStatus = TextToSpeech.ERROR
-    private val textToSpeech = TextToSpeech(appContext) { status ->
+    private val onTtsInitialized = TextToSpeech.OnInitListener { status ->
         initializationStatus = status
         initialized.countDown()
     }
+    private val textToSpeech = engineName?.let { selectedEngine ->
+        TextToSpeech(appContext, onTtsInitialized, selectedEngine)
+    } ?: TextToSpeech(appContext, onTtsInitialized)
 
     data class AudioComparison(
         val referenceAudio: PcmAudio,

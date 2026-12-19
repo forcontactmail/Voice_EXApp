@@ -302,7 +302,10 @@ class MainActivity : androidx.activity.ComponentActivity() {
     }
 
     private fun getAcousticVoiceMatcher(): AcousticVoiceMatcher =
-        acousticVoiceMatcher ?: AcousticVoiceMatcher(applicationContext).also { acousticVoiceMatcher = it }
+        acousticVoiceMatcher ?: AcousticVoiceMatcher(
+            applicationContext,
+            textToSpeech?.defaultEngine,
+        ).also { acousticVoiceMatcher = it }
 
     private val backupCreateLauncher =
         registerForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
