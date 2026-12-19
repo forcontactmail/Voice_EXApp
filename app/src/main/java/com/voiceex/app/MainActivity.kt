@@ -4102,8 +4102,17 @@ private fun AcousticSpectrumDialog(
         AcousticMatcher.alignSpectrograms(referenceAudio, comparisonAudio)
     }
     val frameCount = alignment.referenceFrames.size
-    val binCount = alignment.referenceFrames.first().size
     val durationSeconds = frameCount * alignment.frameDurationSeconds
+    val profiles = remember(alignment) {
+        fun spectralProfile(frames: List<DoubleArray>): List<Float> {
+            val energy = DoubleArray(frames.size) { frameIndex ->
+                kotlin.math.sqrt(frames[frameIndex].sumOf { magnitude -> magnitude * magnitude })
+            }
+            val peak = energy.maxOrNull() ?: 0.0
+            return energy.map { (it / peak.coerceAtLeast(1e-12)).toFloat() }
+        }
+        spectralProfile(alignment.referenceFrames) to spectralProfile(alignment.comparisonFrames)
+    }
     val referenceColor = Color(0xFF1976D2)
     val comparisonColor = Color(0xFFD84343)
 
@@ -4118,7 +4127,7 @@ private fun AcousticSpectrumDialog(
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 Text(
-                    "Спектрограммы после выравнивания по площади",
+                    "Спектральные профили после выравнивания",
                     color = Ink,
                     fontSize = 20.sp,
                     fontWeight = FontWeight.SemiBold,
@@ -4146,39 +4155,35 @@ private fun AcousticSpectrumDialog(
                     val right = size.width - 8.dp.toPx()
                     val top = 8.dp.toPx()
                     val bottom = size.height - 18.dp.toPx()
-                    drawRect(Color.Black, Offset(left, top), Size(right - left, bottom - top))
-                    val frameWidth = (right - left) / frameCount
-                    val binHeight = (bottom - top) / binCount
-                    for (frameIndex in 0 until frameCount) {
-                        val x = left + frameWidth * frameIndex
-                        for (bin in 0 until binCount) {
-                            val referenceMagnitude =
-                                alignment.referenceFrames[frameIndex][bin].toFloat().coerceIn(0f, 1f)
-                            val comparisonMagnitude =
-                                alignment.comparisonFrames[frameIndex][bin].toFloat().coerceIn(0f, 1f)
-                            val y = bottom - binHeight * (bin + 1)
-                            drawRect(
-                                color = Color(
-                                    red = comparisonMagnitude,
-                                    green = 0f,
-                                    blue = referenceMagnitude,
-                                ),
-                                topLeft = Offset(x, y),
-                                size = Size(frameWidth + 0.5f, binHeight + 0.5f),
-                            )
-                        }
-                    }
                     for (step in 0..4) {
                         val y = top + (bottom - top) * step / 4
-                        drawLine(Line, Offset(left, y), Offset(right, y), strokeWidth = 0.5.dp.toPx())
+                        drawLine(Line, Offset(left, y), Offset(right, y), strokeWidth = 1.dp.toPx())
                     }
                     drawLine(Ink, Offset(left, top), Offset(left, bottom), strokeWidth = 1.5.dp.toPx())
                     drawLine(Ink, Offset(left, bottom), Offset(right, bottom), strokeWidth = 1.5.dp.toPx())
+
+                    fun drawProfile(values: List<Float>, color: Color) {
+                        val path = Path()
+                        values.forEachIndexed { index, value ->
+                            val x = left + (right - left) * index /
+                                values.lastIndex.coerceAtLeast(1)
+                            val y = bottom - (bottom - top) * value.coerceIn(0f, 1f)
+                            if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                        }
+                        drawPath(
+                            path = path,
+                            color = color,
+                            style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round),
+                        )
+                    }
+
+                    drawProfile(profiles.first, referenceColor)
+                    drawProfile(profiles.second, comparisonColor)
                 }
                 Text(
                     "X — время: 0–${"%.2f".format(Locale.US, durationSeconds)} с; " +
-                        "Y — частота: 0–8 кГц. Интенсивность в логарифмическом масштабе (80 дБ). " +
-                        "Синий — эталон, красный — запись, фиолетовый — совпадение.",
+                        "Y — относительная спектральная энергия, пики нормированы к 1. " +
+                        "Синяя линия — эталон, красная — проверяемая запись.",
                     color = Muted,
                     fontSize = 11.sp,
                 )
