@@ -1291,10 +1291,14 @@ class MainActivity : androidx.activity.ComponentActivity() {
         }
     }
 
-    private fun matchingAcousticCompensation(language: String, voiceName: String?): AcousticCompensation? =
+    private fun matchingAcousticCompensation(
+        language: String,
+        voiceName: String?,
+        engineName: String? = textToSpeech?.defaultEngine,
+    ): AcousticCompensation? =
         uiState.acousticCompensation?.takeIf {
             it.language == language && it.voiceName == voiceName &&
-                it.engineName == textToSpeech?.defaultEngine
+                it.engineName == engineName
         }
 
     private fun playPreparedAcousticAudio(word: String, isComparisonWord: Boolean) {
@@ -1336,7 +1340,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
     ) {
         val normalizedReference = referenceWord.trim()
         val normalizedComparison = comparisonWord.trim()
-        val referenceAudio = acousticReferencePreview?.audio
+        val preparedReference = acousticReferencePreview
+        val referenceAudio = preparedReference?.audio
         if (referenceAudio == null) {
             updateState { copy(acousticTestStatus = "Prepare the reference audio first.") }
             return
@@ -1361,6 +1366,29 @@ class MainActivity : androidx.activity.ComponentActivity() {
             return
         }
 
+        if (applyCalibration && !microphoneComparison) {
+            updateState {
+                copy(acousticTestStatus = "Correction applies only to microphone recordings.")
+            }
+            return
+        }
+        val calibrationProfile = if (applyCalibration) {
+            preparedReference?.let {
+                matchingAcousticCompensation(it.language, it.voiceName, it.engineName)
+            }?.calibrationProfile
+        } else {
+            null
+        }
+        if (applyCalibration && calibrationProfile == null) {
+            updateState {
+                copy(
+                    acousticTestStatus = "No matching correction profile is available for this reference. " +
+                        "Calibrate again with the current reference voice and TTS engine.",
+                )
+            }
+            return
+        }
+
         updateState {
             copy(
                 acousticTestEnabled = true,
@@ -1368,14 +1396,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 acousticGraphReferenceAudio = null,
                 acousticGraphComparisonAudio = null,
             )
-        }
-        val calibrationProfile = if (microphoneComparison && applyCalibration) {
-            matchingAcousticCompensation(
-                uiState.currentAnswerRecognitionLanguage,
-                selectedAcousticVoice(uiState.currentAnswerRecognitionLanguage),
-            )?.calibrationProfile
-        } else {
-            null
         }
         getAcousticVoiceMatcher().compareSamples(
             referenceAudio,
@@ -1427,9 +1447,9 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 microphoneComparison && applyCalibration -> "unavailable"
                 else -> "not applied"
             }
-            val scores = "MFCC-DTW ${"%.1f".format(Locale.US, errorScore)} " +
+            val scores = "MFCC-DTW ${"%.3f".format(Locale.US, errorScore)} " +
                 "(${if (matched) "match" else "difference"}); normalized spectrum " +
-                "${"%.1f".format(Locale.US, normalizedSpectrumScore)} " +
+                "${"%.3f".format(Locale.US, normalizedSpectrumScore)} " +
                 "(${if (normalizedSpectrumMatched) "match" else "difference"}); " +
                 "calibration $calibrationStatus; " +
                 "tolerance $tolerance."
