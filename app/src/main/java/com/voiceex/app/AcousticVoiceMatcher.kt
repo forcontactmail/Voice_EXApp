@@ -431,13 +431,14 @@ internal class AcousticVoiceMatcher(context: Context, engineName: String? = null
         }
         cancelled = false
         executor.execute {
+            var operationResult: kotlin.Result<T>? = null
             try {
                 check(!closed && !cancelled) { "Audio comparison was cancelled." }
                 val result = operation()
-                if (!cancelled) mainHandler.post { onComplete(kotlin.Result.success(result)) }
+                if (!cancelled) operationResult = kotlin.Result.success(result)
             } catch (error: Exception) {
                 if (!closed && !cancelled) {
-                    mainHandler.post { onComplete(kotlin.Result.failure(error)) }
+                    operationResult = kotlin.Result.failure(error)
                 }
             } finally {
                 recorder?.let { audioRecord ->
@@ -445,6 +446,9 @@ internal class AcousticVoiceMatcher(context: Context, engineName: String? = null
                     recorder = null
                 }
                 busy.set(false)
+            }
+            operationResult?.let { result ->
+                if (!closed) mainHandler.post { if (!closed) onComplete(result) }
             }
         }
     }

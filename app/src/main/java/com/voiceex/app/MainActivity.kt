@@ -237,7 +237,6 @@ private data class PracticeUiState(
     val acousticTestStatus: String = "",
     val acousticGraphReferenceAudio: PcmAudio? = null,
     val acousticGraphComparisonAudio: PcmAudio? = null,
-    val acousticGraphCalibrationProfile: AcousticCalibrationProfile? = null,
     val recognitionCompleteSilenceHalfSeconds: Int = DEFAULT_RECOGNITION_COMPLETE_SILENCE_HALF_SECONDS,
     val workOnMistakeRepetitions: Int = DEFAULT_MISTAKE_REPETITIONS,
     val workOnMistakeThreshold: Int = DEFAULT_MISTAKE_QUESTION_THRESHOLD,
@@ -508,7 +507,8 @@ class MainActivity : androidx.activity.ComponentActivity() {
                             onGenerateAcousticAudio = ::generateAcousticAudio,
                             onRecordAcousticAudio = ::recordAcousticComparison,
                             onPlayAcousticAudio = ::playPreparedAcousticAudio,
-                            onRecordCalibrationData = ::recordAcousticCalibrationData,
+                            onRecordCalibrationData = ::playAndRecordAcousticCalibration,
+                            onCalibrateAcousticCompensation = ::calibrateAcousticCompensation,
                             onClearAcousticCompensation = ::clearAcousticCompensation,
                             onMistakeRepetitionsChange = ::saveMistakeRepetitions,
                             onMistakeThresholdChange = ::saveMistakeThreshold,
@@ -893,14 +893,13 @@ class MainActivity : androidx.activity.ComponentActivity() {
         }
     }
 
-    private fun recordAcousticCalibrationData(referenceWord: String, comparisonWord: String) {
+    private fun playAndRecordAcousticCalibration(referenceWord: String) {
         val reference = referenceWord.trim()
-        val comparison = comparisonWord.trim()
-        if (reference.isBlank() || !reference.equals(comparison, ignoreCase = true)) {
+        if (reference.isBlank()) {
             updateState {
                 copy(
                     acousticTestEnabled = false,
-                    acousticTestStatus = "For calibration, enter the same word in both fields.",
+                    acousticTestStatus = "Enter a reference word first.",
                 )
             }
             return
@@ -921,14 +920,18 @@ class MainActivity : androidx.activity.ComponentActivity() {
 
         if (uiState.isActive) pausePractice()
         acousticVoiceMatcher?.cancel()
+        acousticRecordingAttemptId++
+        acousticComparisonPreview = null
+        acousticMicrophoneRecording = null
         pendingAcousticCalibrationReference = preparedReference
         updateState {
             copy(
                 acousticTestEnabled = true,
                 acousticTestStatus = "Playing \"$reference\" from the reference field. Repeat it into the microphone to record calibration data.",
+                acousticComparisonUsesMicrophone = true,
+                acousticComparisonAudioReady = false,
                 acousticGraphReferenceAudio = null,
                 acousticGraphComparisonAudio = null,
-                acousticGraphCalibrationProfile = null,
             )
         }
         if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
@@ -941,11 +944,63 @@ class MainActivity : androidx.activity.ComponentActivity() {
         }
     }
 
+    private fun calibrateAcousticCompensation(referenceWord: String, comparisonWord: String) {
+        val reference = referenceWord.trim()
+        val comparison = comparisonWord.trim()
+        val referenceAudio = acousticReferencePreview?.audio
+        val recording = acousticMicrophoneRecording
+        if (reference.isBlank() || !reference.equals(comparison, ignoreCase = true)) {
+            updateState {
+                copy(
+                    acousticTestEnabled = false,
+                    acousticTestStatus = "Record the same reference word into the comparison field before calibrating.",
+                )
+            }
+            return
+        }
+        if (referenceAudio == null || !uiState.acousticReferenceAudioReady ||
+            recording == null || !uiState.acousticComparisonAudioReady ||
+            !uiState.acousticComparisonUsesMicrophone
+        ) {
+            updateState {
+                copy(
+                    acousticTestEnabled = false,
+                    acousticTestStatus = "Play and record the reference word first.",
+                )
+            }
+            return
+        }
+        if (uiState.isActive) pausePractice()
+        val language = uiState.currentAnswerRecognitionLanguage
+        val voiceName = selectedAcousticVoice(language)
+        val preparedReference = acousticReferencePreview
+        if (preparedReference?.matches(reference, language, voiceName, textToSpeech?.defaultEngine) != true) {
+            updateState {
+                copy(
+                    acousticTestEnabled = false,
+                    acousticTestStatus = "Generate the reference with the current TTS voice before calibrating.",
+                )
+            }
+            return
+        }
+        updateState {
+            copy(
+                acousticTestEnabled = true,
+                acousticTestStatus = "Calculating correction data from the reference and microphone recording...",
+                acousticGraphReferenceAudio = null,
+                acousticGraphComparisonAudio = null,
+            )
+        }
+        getAcousticVoiceMatcher().createCalibrationData(referenceAudio, recording) { result ->
+            saveAcousticCompensation(result, preparedReference)
+        }
+    }
+
     private fun playAcousticCalibrationReference(reference: AcousticWordAudio) {
         getAcousticVoiceMatcher().playAudio(reference.audio) { result ->
             result.onSuccess {
                 if (pendingAcousticCalibrationReference === reference) {
-                    recordAcousticComparison(reference.word)
+                    recordCalibrationAfterPlayback(reference)
                 }
             }.onFailure { error ->
                 if (pendingAcousticCalibrationReference === reference) {
@@ -956,6 +1011,58 @@ class MainActivity : androidx.activity.ComponentActivity() {
                             acousticTestStatus = "Could not play the calibration reference: ${error.message ?: "playback error"}.",
                         )
                     }
+                }
+            }
+        }
+    }
+
+    private fun recordCalibrationAfterPlayback(reference: AcousticWordAudio) {
+        if (pendingAcousticCalibrationReference !== reference) return
+        val attemptId = ++acousticRecordingAttemptId
+        updateState {
+            copy(
+                acousticTestEnabled = true,
+                acousticTestStatus = "Reference played. Recording your repetition for the comparison field now...",
+                acousticComparisonUsesMicrophone = true,
+                acousticComparisonAudioReady = false,
+            )
+        }
+        getAcousticVoiceMatcher().recordAudio(
+            onReadyToRecord = {
+                if (pendingAcousticCalibrationReference === reference &&
+                    attemptId == acousticRecordingAttemptId
+                ) {
+                    updateState {
+                        copy(acousticTestStatus = "Recording your repetition for up to 8 seconds. Speak now.")
+                    }
+                }
+            },
+        ) { result ->
+            if (pendingAcousticCalibrationReference !== reference ||
+                attemptId != acousticRecordingAttemptId
+            ) {
+                return@recordAudio
+            }
+            pendingAcousticCalibrationReference = null
+            result.onSuccess { recording ->
+                acousticMicrophoneRecording = recording
+                updateState {
+                    copy(
+                        acousticComparisonUsesMicrophone = true,
+                        acousticComparisonAudioReady = true,
+                        acousticGraphReferenceAudio = reference.audio,
+                        acousticGraphComparisonAudio = recording,
+                        acousticTestEnabled = false,
+                        acousticTestStatus = "Microphone recording is saved in the comparison field. Press Calibrate to create correction data.",
+                    )
+                }
+            }.onFailure { error ->
+                updateState {
+                    copy(
+                        acousticTestEnabled = false,
+                        acousticComparisonAudioReady = false,
+                        acousticTestStatus = "Could not record calibration data: ${error.message ?: "microphone error"}.",
+                    )
                 }
             }
         }
@@ -1116,21 +1223,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
                         acousticTestStatus = "Recording for \"$word\" is ready. Press Play recording to check it.",
                     )
                 }
-                val calibrationReference = pendingAcousticCalibrationReference
-                if (calibrationReference != null &&
-                    calibrationReference.word.equals(word, ignoreCase = true)
-                ) {
-                    pendingAcousticCalibrationReference = null
-                    updateState {
-                        copy(
-                            acousticTestEnabled = true,
-                            acousticTestStatus = "Comparing the calibration recording with its TTS reference...",
-                        )
-                    }
-                    getAcousticVoiceMatcher().createCalibrationData(calibrationReference.audio, audio) { comparison ->
-                        saveAcousticCompensation(comparison, calibrationReference)
-                    }
-                }
             }.onFailure { error ->
                 pendingAcousticCalibrationReference = null
                 updateState {
@@ -1183,8 +1275,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     acousticCompensation = compensation,
                     acousticGraphReferenceAudio = audioComparison.referenceAudio,
                     acousticGraphComparisonAudio = audioComparison.comparisonAudio,
-                    acousticGraphCalibrationProfile = null,
-                    acousticTestStatus = "Calibration data recorded and saved for \"${compensation.word}\". " +
+                    acousticTestStatus = "Correction data calculated and saved for \"${compensation.word}\". " +
                         "MFCC-DTW difference ${"%.1f".format(Locale.US, AcousticMatcher.errorScore(compensation.mfccDistance))}; " +
                         "spectral difference ${"%.1f".format(Locale.US, AcousticMatcher.errorScore(compensation.spectrumDistance))}. " +
                         "The saved profile will correct microphone recordings in comparison and practice.",
@@ -1337,7 +1428,6 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     acousticComparisonAudioReady = true,
                     acousticGraphReferenceAudio = audioComparison.referenceAudio,
                     acousticGraphComparisonAudio = audioComparison.comparisonAudio,
-                    acousticGraphCalibrationProfile = calibrationProfile,
                     acousticTestStatus = if (microphoneComparison) {
                         "${if (matched) "Acoustic match." else "Acoustic difference."} " +
                             "Recording vs \"$referenceLabel\". $scores"
@@ -3838,7 +3928,8 @@ private fun VoicePracticeScreen(
     onGenerateAcousticAudio: (String, Boolean) -> Unit,
     onRecordAcousticAudio: (String) -> Unit,
     onPlayAcousticAudio: (String, Boolean) -> Unit,
-    onRecordCalibrationData: (String, String) -> Unit,
+    onRecordCalibrationData: (String) -> Unit,
+    onCalibrateAcousticCompensation: (String, String) -> Unit,
     onClearAcousticCompensation: () -> Unit,
     onMistakeRepetitionsChange: (Int) -> Unit,
     onMistakeThresholdChange: (Int) -> Unit,
@@ -3870,6 +3961,8 @@ private fun VoicePracticeScreen(
     var acousticReferenceWord by remember { mutableStateOf("") }
     var acousticComparisonWord by remember { mutableStateOf("") }
     var acousticGraphsOpen by remember { mutableStateOf(false) }
+    var correctionDataOpen by remember { mutableStateOf(false) }
+    var correctedAcousticGraphsOpen by remember { mutableStateOf(false) }
     var speechCalibrationPhrase by remember(state.savedSpeechCalibration?.expectedText) {
         mutableStateOf(state.savedSpeechCalibration?.expectedText.orEmpty())
     }
@@ -4353,21 +4446,42 @@ private fun VoicePracticeScreen(
                         Button(
                             onClick = {
                                 acousticComparisonWord = acousticReferenceWord
-                                onRecordCalibrationData(acousticReferenceWord, acousticReferenceWord)
+                                onRecordCalibrationData(acousticReferenceWord)
                             },
                             enabled = !state.acousticTestEnabled &&
                                 state.acousticReferenceAudioReady &&
-                                acousticReferenceWord.isNotBlank() &&
-                                (acousticComparisonWord.isBlank() ||
-                                    acousticReferenceWord.trim().equals(
-                                        acousticComparisonWord.trim(),
-                                        ignoreCase = true,
-                                    )),
+                                acousticReferenceWord.isNotBlank(),
                             modifier = Modifier.weight(1f),
                             colors = ButtonDefaults.buttonColors(containerColor = Green),
                         ) {
-                            Text("Record calibration data")
+                            Text("Calibration")
                         }
+                        Button(
+                            onClick = {
+                                onCalibrateAcousticCompensation(
+                                    acousticReferenceWord,
+                                    acousticComparisonWord,
+                                )
+                            },
+                            enabled = !state.acousticTestEnabled &&
+                                state.acousticReferenceAudioReady &&
+                                state.acousticComparisonAudioReady &&
+                                state.acousticComparisonUsesMicrophone &&
+                                acousticReferenceWord.isNotBlank() &&
+                                acousticReferenceWord.trim().equals(
+                                    acousticComparisonWord.trim(),
+                                    ignoreCase = true,
+                                ),
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(containerColor = GreenDark),
+                        ) {
+                            Text("Calibrate")
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
                         OutlinedButton(
                             onClick = onClearAcousticCompensation,
                             enabled = !state.acousticTestEnabled && state.acousticCompensation != null,
@@ -4385,7 +4499,7 @@ private fun VoicePracticeScreen(
                         }
                     }
                     Text(
-                        "Record calibration data plays the reference word from the first field and records your repetition into the comparison audio in the second field. Its correction profile is saved and reused in comparisons and practice.",
+                        "Calibration plays the reference audio from the first field and records your repetition into the second field. Calibrate separately to calculate and save correction data.",
                         color = Muted,
                         fontSize = 11.sp,
                         lineHeight = 16.sp,
@@ -4413,7 +4527,29 @@ private fun VoicePracticeScreen(
                             state.acousticGraphComparisonAudio != null,
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Graphs")
+                        Text("View audio graphs")
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        OutlinedButton(
+                            onClick = { correctionDataOpen = true },
+                            enabled = state.acousticCompensation != null,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("View correction data")
+                        }
+                        OutlinedButton(
+                            onClick = { correctedAcousticGraphsOpen = true },
+                            enabled = state.acousticGraphReferenceAudio != null &&
+                                state.acousticGraphComparisonAudio != null &&
+                                state.acousticComparisonUsesMicrophone &&
+                                state.acousticCompensation != null,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("View corrected graphs")
+                        }
                     }
                     if (state.acousticTestStatus.isNotBlank()) {
                         Text(
@@ -4438,8 +4574,29 @@ private fun VoicePracticeScreen(
                             AcousticSpectrumDialog(
                                 referenceAudio = referenceAudio,
                                 comparisonAudio = comparisonAudio,
-                                calibrationProfile = state.acousticGraphCalibrationProfile,
+                                calibrationProfile = null,
                                 onDismiss = { acousticGraphsOpen = false },
+                            )
+                        }
+                    }
+                    if (correctionDataOpen) {
+                        state.acousticCompensation?.let { compensation ->
+                            AcousticCorrectionDialog(
+                                profile = compensation.calibrationProfile,
+                                onDismiss = { correctionDataOpen = false },
+                            )
+                        }
+                    }
+                    if (correctedAcousticGraphsOpen) {
+                        val referenceAudio = state.acousticGraphReferenceAudio
+                        val comparisonAudio = state.acousticGraphComparisonAudio
+                        val profile = state.acousticCompensation?.calibrationProfile
+                        if (referenceAudio != null && comparisonAudio != null && profile != null) {
+                            AcousticSpectrumDialog(
+                                referenceAudio = referenceAudio,
+                                comparisonAudio = comparisonAudio,
+                                calibrationProfile = profile,
+                                onDismiss = { correctedAcousticGraphsOpen = false },
                             )
                         }
                     }
@@ -4919,6 +5076,70 @@ private fun AcousticSpectrumDialog(
                         "Blue line — reference; red line — comparison recording.",
                     color = Muted,
                     fontSize = 11.sp,
+                )
+                TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) {
+                    Text("Close")
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AcousticCorrectionDialog(
+    profile: AcousticCalibrationProfile,
+    onDismiss: () -> Unit,
+) {
+    val offsets = profile.spectrumOffsets
+    val maxOffset = offsets.maxOf { kotlin.math.abs(it) }.coerceAtLeast(1e-9)
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            modifier = Modifier.fillMaxWidth(),
+            shape = RoundedCornerShape(20.dp),
+            color = Color.White,
+        ) {
+            Column(
+                modifier = Modifier.padding(20.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Text(
+                    "Saved correction data",
+                    color = Ink,
+                    fontSize = 20.sp,
+                    fontWeight = FontWeight.SemiBold,
+                )
+                Text(
+                    "This spectral difference profile is added to the comparison recording before matching.",
+                    color = Muted,
+                    fontSize = 12.sp,
+                    lineHeight = 17.sp,
+                )
+                Canvas(modifier = Modifier.fillMaxWidth().height(220.dp)) {
+                    val left = 32.dp.toPx()
+                    val right = size.width - 8.dp.toPx()
+                    val top = 8.dp.toPx()
+                    val bottom = size.height - 20.dp.toPx()
+                    val middle = (top + bottom) / 2f
+                    drawLine(Line, Offset(left, middle), Offset(right, middle), strokeWidth = 1.dp.toPx())
+                    drawLine(Ink, Offset(left, top), Offset(left, bottom), strokeWidth = 1.5.dp.toPx())
+                    val path = Path()
+                    offsets.forEachIndexed { index, offset ->
+                        val x = left + (right - left) * index / offsets.lastIndex.coerceAtLeast(1)
+                        val y = middle - (bottom - top) / 2f * (offset / maxOffset).toFloat()
+                        if (index == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                    }
+                    drawPath(
+                        path = path,
+                        color = Green,
+                        style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round),
+                    )
+                }
+                Text(
+                    "X — frequency bin (0–${offsets.lastIndex}); Y — additive correction. " +
+                        "MFCC correction contains ${profile.mfccOffsets.size} coefficients.",
+                    color = Muted,
+                    fontSize = 11.sp,
+                    lineHeight = 16.sp,
                 )
                 TextButton(onClick = onDismiss, modifier = Modifier.align(Alignment.End)) {
                     Text("Close")
