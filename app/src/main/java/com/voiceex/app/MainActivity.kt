@@ -1329,7 +1329,11 @@ class MainActivity : androidx.activity.ComponentActivity() {
         }
     }
 
-    private fun runAcousticComparison(referenceWord: String, comparisonWord: String) {
+    private fun runAcousticComparison(
+        referenceWord: String,
+        comparisonWord: String,
+        applyCalibration: Boolean,
+    ) {
         val normalizedReference = referenceWord.trim()
         val normalizedComparison = comparisonWord.trim()
         val referenceAudio = acousticReferencePreview?.audio
@@ -1365,7 +1369,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 acousticGraphComparisonAudio = null,
             )
         }
-        val calibrationProfile = if (microphoneComparison) {
+        val calibrationProfile = if (microphoneComparison && applyCalibration) {
             matchingAcousticCompensation(
                 uiState.currentAnswerRecognitionLanguage,
                 selectedAcousticVoice(uiState.currentAnswerRecognitionLanguage),
@@ -1384,6 +1388,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 normalizedComparison,
                 microphoneComparison,
                 calibrationProfile,
+                applyCalibration,
             )
         }
     }
@@ -1400,6 +1405,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
         comparisonWord: String,
         microphoneComparison: Boolean,
         calibrationProfile: AcousticCalibrationProfile?,
+        applyCalibration: Boolean,
     ) {
         result.onSuccess { comparison ->
             val audioComparison = comparison.comparisons.single()
@@ -1416,11 +1422,16 @@ class MainActivity : androidx.activity.ComponentActivity() {
                 tolerance,
             )
             val matched = AcousticMatcher.isMatch(distance, tolerance)
+            val calibrationStatus = when {
+                calibrationProfile != null -> "applied"
+                microphoneComparison && applyCalibration -> "unavailable"
+                else -> "not applied"
+            }
             val scores = "MFCC-DTW ${"%.1f".format(Locale.US, errorScore)} " +
                 "(${if (matched) "match" else "difference"}); normalized spectrum " +
                 "${"%.1f".format(Locale.US, normalizedSpectrumScore)} " +
                 "(${if (normalizedSpectrumMatched) "match" else "difference"}); " +
-                "calibration ${if (calibrationProfile != null) "applied" else "not applied"}; " +
+                "calibration $calibrationStatus; " +
                 "tolerance $tolerance."
             updateState {
                 copy(
@@ -3922,7 +3933,7 @@ private fun VoicePracticeScreen(
     onCancelSpeechCalibration: () -> Unit,
     onClearSpeechCalibration: () -> Unit,
     onAcousticModeChange: (Boolean) -> Unit,
-    onCompareAcousticWords: (String, String) -> Unit,
+    onCompareAcousticWords: (String, String, Boolean) -> Unit,
     onAcousticToleranceChange: (Int) -> Unit,
     onAcousticInputChanged: (Boolean) -> Unit,
     onGenerateAcousticAudio: (String, Boolean) -> Unit,
@@ -4511,15 +4522,40 @@ private fun VoicePracticeScreen(
                         fontSize = 11.sp,
                         lineHeight = 16.sp,
                     )
-                    Button(
-                        onClick = {
-                            onCompareAcousticWords(acousticReferenceWord, acousticComparisonWord)
-                        },
-                        enabled = state.acousticReferenceAudioReady &&
-                            state.acousticComparisonAudioReady,
+                    Row(
                         modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
                     ) {
-                        Text("Compare audio")
+                        Button(
+                            onClick = {
+                                onCompareAcousticWords(
+                                    acousticReferenceWord,
+                                    acousticComparisonWord,
+                                    true,
+                                )
+                            },
+                            enabled = !state.acousticTestEnabled &&
+                                state.acousticReferenceAudioReady &&
+                                state.acousticComparisonAudioReady,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Compare corrected audio")
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                onCompareAcousticWords(
+                                    acousticReferenceWord,
+                                    acousticComparisonWord,
+                                    false,
+                                )
+                            },
+                            enabled = !state.acousticTestEnabled &&
+                                state.acousticReferenceAudioReady &&
+                                state.acousticComparisonAudioReady,
+                            modifier = Modifier.weight(1f),
+                        ) {
+                            Text("Compare raw audio")
+                        }
                     }
                     OutlinedButton(
                         onClick = { acousticGraphsOpen = true },
