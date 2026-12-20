@@ -57,6 +57,11 @@ internal class AcousticVoiceMatcher(context: Context, engineName: String? = null
             get() = comparisons.map(AudioComparison::distance)
     }
 
+    data class CalibrationData(
+        val profile: AcousticCalibrationProfile,
+        val comparison: Result,
+    )
+
     init {
         textToSpeech.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
             override fun onStart(utteranceId: String?) = Unit
@@ -84,10 +89,19 @@ internal class AcousticVoiceMatcher(context: Context, engineName: String? = null
         referenceTexts: List<String>,
         language: String,
         voiceName: String?,
+        calibrationProfile: AcousticCalibrationProfile? = null,
         onReadyToRecord: (() -> Unit)? = null,
         onComplete: (kotlin.Result<Result>) -> Unit,
     ) {
-        enqueueComparison(referenceTexts, language, voiceName, true, onReadyToRecord, onComplete)
+        enqueueComparison(
+            referenceTexts,
+            language,
+            voiceName,
+            true,
+            calibrationProfile,
+            onReadyToRecord,
+            onComplete,
+        )
     }
 
     fun compareReferences(
@@ -97,7 +111,7 @@ internal class AcousticVoiceMatcher(context: Context, engineName: String? = null
         onComplete: (kotlin.Result<Result>) -> Unit,
     ) {
         require(referenceTexts.size == 2) { "Exactly two reference words are needed for calibration." }
-        enqueueComparison(referenceTexts, language, voiceName, false, null, onComplete)
+        enqueueComparison(referenceTexts, language, voiceName, false, null, null, onComplete)
     }
 
     fun synthesizeReference(
@@ -136,15 +150,31 @@ internal class AcousticVoiceMatcher(context: Context, engineName: String? = null
     fun compareSamples(
         referenceAudio: PcmAudio,
         comparisonAudio: PcmAudio,
+        calibrationProfile: AcousticCalibrationProfile? = null,
         onComplete: (kotlin.Result<Result>) -> Unit,
     ) {
         enqueueAudioOperation(onComplete) {
-            resultFor(listOf(referenceAudio to comparisonAudio))
+            resultFor(listOf(referenceAudio to comparisonAudio), calibrationProfile)
+        }
+    }
+
+    fun createCalibrationData(
+        referenceAudio: PcmAudio,
+        recording: PcmAudio,
+        onComplete: (kotlin.Result<CalibrationData>) -> Unit,
+    ) {
+        enqueueAudioOperation(onComplete) {
+            val profile = AcousticMatcher.calibrationProfile(referenceAudio, recording)
+            CalibrationData(
+                profile = profile,
+                comparison = resultFor(listOf(referenceAudio to recording)),
+            )
         }
     }
 
     fun compareWithMicrophone(
         referenceAudio: PcmAudio,
+        calibrationProfile: AcousticCalibrationProfile? = null,
         onReadyToRecord: (() -> Unit)? = null,
         onComplete: (kotlin.Result<Result>) -> Unit,
     ) {
@@ -159,7 +189,7 @@ internal class AcousticVoiceMatcher(context: Context, engineName: String? = null
             }
             check(ready.await(3, TimeUnit.SECONDS)) { "Could not start microphone recording." }
             val recorded = recordUtterance()
-            resultFor(listOf(referenceAudio to recorded))
+            resultFor(listOf(referenceAudio to recorded), calibrationProfile)
         }
     }
 
@@ -175,6 +205,7 @@ internal class AcousticVoiceMatcher(context: Context, engineName: String? = null
         }
         cancelled = false
         executor.execute {
+            var recordingResult: kotlin.Result<PcmAudio>? = null
             try {
                 check(!closed && !cancelled) { "Audio recording was cancelled." }
                 val ready = CountDownLatch(1)
@@ -187,10 +218,10 @@ internal class AcousticVoiceMatcher(context: Context, engineName: String? = null
                 }
                 check(ready.await(3, TimeUnit.SECONDS)) { "Could not start microphone recording." }
                 val audio = recordUtterance()
-                if (!cancelled) mainHandler.post { onComplete(kotlin.Result.success(audio)) }
+                if (!cancelled) recordingResult = kotlin.Result.success(audio)
             } catch (error: Exception) {
                 if (!closed && !cancelled) {
-                    mainHandler.post { onComplete(kotlin.Result.failure(error)) }
+                    recordingResult = kotlin.Result.failure(error)
                 }
             } finally {
                 recorder?.let { audioRecord ->
@@ -198,6 +229,9 @@ internal class AcousticVoiceMatcher(context: Context, engineName: String? = null
                     recorder = null
                 }
                 busy.set(false)
+            }
+            recordingResult?.let { result ->
+                if (!closed) mainHandler.post { if (!closed) onComplete(result) }
             }
         }
     }
@@ -277,6 +311,7 @@ internal class AcousticVoiceMatcher(context: Context, engineName: String? = null
         language: String,
         voiceName: String?,
         recordFromMicrophone: Boolean,
+        calibrationProfile: AcousticCalibrationProfile?,
         onReadyToRecord: (() -> Unit)?,
         onComplete: (kotlin.Result<Result>) -> Unit,
     ) {
@@ -320,7 +355,9 @@ internal class AcousticVoiceMatcher(context: Context, engineName: String? = null
                 } else {
                     listOf(referenceAudio[0] to referenceAudio[1])
                 }
-                mainHandler.post { onComplete(kotlin.Result.success(resultFor(audioPairs))) }
+                mainHandler.post {
+                    onComplete(kotlin.Result.success(resultFor(audioPairs, calibrationProfile)))
+                }
             } catch (error: Exception) {
                 if (!closed && !cancelled) {
                     mainHandler.post { onComplete(kotlin.Result.failure(error)) }
@@ -382,9 +419,9 @@ internal class AcousticVoiceMatcher(context: Context, engineName: String? = null
         }
     }
 
-    private fun enqueueAudioOperation(
-        onComplete: (kotlin.Result<Result>) -> Unit,
-        operation: () -> Result,
+    private fun <T> enqueueAudioOperation(
+        onComplete: (kotlin.Result<T>) -> Unit,
+        operation: () -> T,
     ) {
         if (closed || !busy.compareAndSet(false, true)) {
             mainHandler.post {
@@ -412,15 +449,20 @@ internal class AcousticVoiceMatcher(context: Context, engineName: String? = null
         }
     }
 
-    private fun resultFor(audioPairs: List<Pair<PcmAudio, PcmAudio>>): Result =
+    private fun resultFor(
+        audioPairs: List<Pair<PcmAudio, PcmAudio>>,
+        calibrationProfile: AcousticCalibrationProfile? = null,
+    ): Result =
         Result(
             audioPairs.map { (reference, comparison) ->
                 AudioComparison(
                     referenceAudio = reference,
                     comparisonAudio = comparison,
-                    distance = AcousticMatcher.distance(reference, comparison),
+                    distance = calibrationProfile?.let {
+                        AcousticMatcher.distance(reference, comparison, it)
+                    } ?: AcousticMatcher.distance(reference, comparison),
                     normalizedSpectrogramDistance =
-                        AcousticMatcher.alignSpectrograms(reference, comparison).distance,
+                        AcousticMatcher.alignSpectrograms(reference, comparison, calibrationProfile).distance,
                 )
             },
         )

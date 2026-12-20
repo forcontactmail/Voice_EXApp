@@ -172,24 +172,21 @@ class AcousticMatcherTest {
     }
 
     @Test
-    fun compensatedDistanceSubtractsCalibrationAndNeverFallsBelowZero() {
-        assertEquals(0.3, AcousticMatcher.compensatedDistance(0.5, 0.2), 0.000001)
-        assertEquals(0.0, AcousticMatcher.compensatedDistance(0.1, 0.2), 0.000001)
-        assertEquals(0.5, AcousticMatcher.compensatedDistance(0.5, 0.0), 0.000001)
-    }
+    fun calibrationProfileCorrectsMicrophoneFeaturesBeforeComparison() {
+        val reference = PcmAudio(16_000, voicedSignal(intArrayOf(320)))
+        val calibrationRecording = PcmAudio(16_000, voicedSignal(intArrayOf(620)))
+        val profile = AcousticMatcher.calibrationProfile(reference, calibrationRecording)
 
-    @Test
-    fun compensatedScoreAveragesCorrectedMfccAndSpectrumDistances() {
-        assertEquals(
-            2.5,
-            AcousticMatcher.compensatedErrorScore(
-                mfccDistance = 0.5,
-                spectrumDistance = 0.4,
-                mfccCalibrationDistance = 0.2,
-                spectrumCalibrationDistance = 0.2,
-            ),
-            0.000001,
-        )
+        val rawMfccDistance = AcousticMatcher.distance(reference, calibrationRecording)
+        val correctedMfccDistance = AcousticMatcher.distance(reference, calibrationRecording, profile)
+        val rawSpectrumDistance =
+            AcousticMatcher.alignSpectrograms(reference, calibrationRecording).distance
+        val correctedSpectrumDistance =
+            AcousticMatcher.alignSpectrograms(reference, calibrationRecording, profile).distance
+
+        assertTrue(correctedMfccDistance < rawMfccDistance)
+        assertTrue(correctedSpectrumDistance < rawSpectrumDistance)
+        assertEquals(profile, AcousticCalibrationProfile.parse(profile.serialize()))
     }
 
     private fun voicedSignal(frequencies: IntArray, durationSeconds: Int = 1): ShortArray {

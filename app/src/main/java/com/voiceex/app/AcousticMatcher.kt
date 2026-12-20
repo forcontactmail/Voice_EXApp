@@ -28,6 +28,30 @@ internal data class AlignedSpectrogram(
     val distance: Double,
 )
 
+internal data class AcousticCalibrationProfile(
+    val mfccOffsets: List<Double>,
+    val spectrumOffsets: List<Double>,
+) {
+    init {
+        require(mfccOffsets.size == 13 && mfccOffsets.all(Double::isFinite))
+        require(spectrumOffsets.size == 257 && spectrumOffsets.all(Double::isFinite))
+    }
+
+    fun serialize(): String =
+        mfccOffsets.joinToString(",") + ";" + spectrumOffsets.joinToString(",")
+
+    companion object {
+        fun parse(serialized: String): AcousticCalibrationProfile? = runCatching {
+            val parts = serialized.split(';')
+            require(parts.size == 2)
+            AcousticCalibrationProfile(
+                mfccOffsets = parts[0].split(',').map(String::toDouble),
+                spectrumOffsets = parts[1].split(',').map(String::toDouble),
+            )
+        }.getOrNull()
+    }
+}
+
 internal object AcousticMatcher {
     private const val TARGET_SAMPLE_RATE = 16_000
     private const val FRAME_SIZE = 400
@@ -47,11 +71,50 @@ internal object AcousticMatcher {
         return alignFeatures(referenceFeatures, comparisonFeatures)
     }
 
-    fun alignSpectrograms(first: PcmAudio, second: PcmAudio): AlignedSpectrogram =
-        alignSpectrogramFrames(
-            reference = spectrumFrames(resampleAndTrim(first)),
-            comparison = spectrumFrames(resampleAndTrim(second)),
+    fun distance(
+        reference: PcmAudio,
+        comparison: PcmAudio,
+        calibrationProfile: AcousticCalibrationProfile,
+    ): Double {
+        val referenceFeatures = features(resampleAndTrim(reference))
+        val comparisonFeatures = applyMfccCalibration(
+            features(resampleAndTrim(comparison)),
+            calibrationProfile.mfccOffsets,
         )
+        return alignFeatures(referenceFeatures, comparisonFeatures)
+    }
+
+    fun calibrationProfile(reference: PcmAudio, recording: PcmAudio): AcousticCalibrationProfile {
+        val referenceFeatures = features(resampleAndTrim(reference))
+        val recordingFeatures = features(resampleAndTrim(recording))
+        val referenceSpectrum = normalizeFramesPeak(spectrumFrames(resampleAndTrim(reference)))
+        val recordingSpectrum = normalizeFramesPeak(spectrumFrames(resampleAndTrim(recording)))
+        val referenceMfccMean = meanFeatureValues(referenceFeatures)
+        val recordingMfccMean = meanFeatureValues(recordingFeatures)
+        val referenceSpectrumMean = meanFeatureValues(referenceSpectrum)
+        val recordingSpectrumMean = meanFeatureValues(recordingSpectrum)
+        return AcousticCalibrationProfile(
+            mfccOffsets = referenceMfccMean.indices.map {
+                referenceMfccMean[it] - recordingMfccMean[it]
+            },
+            spectrumOffsets = referenceSpectrumMean.indices.map {
+                referenceSpectrumMean[it] - recordingSpectrumMean[it]
+            },
+        )
+    }
+
+    fun alignSpectrograms(
+        first: PcmAudio,
+        second: PcmAudio,
+        calibrationProfile: AcousticCalibrationProfile? = null,
+    ): AlignedSpectrogram {
+        val referenceFrames = normalizeFramesPeak(spectrumFrames(resampleAndTrim(first)))
+        val comparisonFrames = normalizeFramesPeak(spectrumFrames(resampleAndTrim(second)))
+        val correctedComparisonFrames = calibrationProfile?.let {
+            applySpectrumCalibration(comparisonFrames, it.spectrumOffsets)
+        } ?: comparisonFrames
+        return alignNormalizedSpectrogramFrames(referenceFrames, correctedComparisonFrames)
+    }
 
     internal fun alignSpectrogramFrames(
         reference: List<DoubleArray>,
@@ -72,9 +135,31 @@ internal object AcousticMatcher {
             "Spectrogram magnitudes must be finite and non-negative."
         }
 
-        val normalizedReference = normalizeFramesPeak(reference)
-        val normalizedComparison = normalizeFramesPeak(comparison)
-        val durationScale = (reference.size.toDouble() / comparison.size)
+        return alignNormalizedSpectrogramFrames(
+            normalizeFramesPeak(reference),
+            normalizeFramesPeak(comparison),
+        )
+    }
+
+    private fun alignNormalizedSpectrogramFrames(
+        normalizedReference: List<DoubleArray>,
+        normalizedComparison: List<DoubleArray>,
+    ): AlignedSpectrogram {
+        require(normalizedReference.isNotEmpty() && normalizedComparison.isNotEmpty()) {
+            "Cannot align an empty spectrogram."
+        }
+        val frequencyBins = normalizedReference.first().size
+        require(frequencyBins > 0 && normalizedReference.all { it.size == frequencyBins } &&
+            normalizedComparison.all { it.size == frequencyBins }
+        ) {
+            "Spectrogram frames must have the same frequency bins."
+        }
+        require(normalizedReference.all { frame -> frame.all { it.isFinite() && it >= 0.0 } } &&
+            normalizedComparison.all { frame -> frame.all { it.isFinite() && it >= 0.0 } }
+        ) {
+            "Spectrogram magnitudes must be finite and non-negative."
+        }
+        val durationScale = (normalizedReference.size.toDouble() / normalizedComparison.size)
             .coerceIn(MIN_TIME_SCALE, MAX_TIME_SCALE)
 
         var best = findBestOffset(normalizedReference, normalizedComparison, 1.0)
@@ -104,7 +189,7 @@ internal object AcousticMatcher {
 
         val alignedComparison = alignFramesToReference(
             normalizedComparison,
-            reference.size,
+            normalizedReference.size,
             best.offsetFrames,
             best.timeScale,
         )
@@ -135,25 +220,34 @@ internal object AcousticMatcher {
         )
     }
 
+    private fun applyMfccCalibration(
+        frames: List<DoubleArray>,
+        offsets: List<Double>,
+    ): List<DoubleArray> =
+        frames.map { frame ->
+            DoubleArray(frame.size) { coefficient -> frame[coefficient] + offsets[coefficient] }
+        }
+
+    private fun applySpectrumCalibration(
+        frames: List<DoubleArray>,
+        offsets: List<Double>,
+    ): List<DoubleArray> =
+        frames.map { frame ->
+            DoubleArray(frame.size) { bin -> (frame[bin] + offsets[bin]).coerceIn(0.0, 1.0) }
+        }
+
+    private fun meanFeatureValues(frames: List<DoubleArray>): DoubleArray {
+        require(frames.isNotEmpty())
+        val featureCount = frames.first().size
+        require(frames.all { it.size == featureCount })
+        return DoubleArray(featureCount) { feature ->
+            frames.sumOf { it[feature] } / frames.size
+        }
+    }
+
     fun errorScore(distance: Double): Double {
         require(distance >= 0.0)
         return distance * 10.0
-    }
-
-    fun compensatedDistance(distance: Double, calibrationDistance: Double): Double {
-        require(distance in 0.0..1.0 && calibrationDistance in 0.0..1.0)
-        return (distance - calibrationDistance).coerceAtLeast(0.0)
-    }
-
-    fun compensatedErrorScore(
-        mfccDistance: Double,
-        spectrumDistance: Double,
-        mfccCalibrationDistance: Double,
-        spectrumCalibrationDistance: Double,
-    ): Double {
-        val compensatedMfcc = compensatedDistance(mfccDistance, mfccCalibrationDistance)
-        val compensatedSpectrum = compensatedDistance(spectrumDistance, spectrumCalibrationDistance)
-        return errorScore((compensatedMfcc + compensatedSpectrum) / 2.0)
     }
 
     fun isMatch(distance: Double, tolerance: Int): Boolean {
