@@ -163,6 +163,7 @@ private enum class MicrophonePermissionPurpose {
     PRACTICE,
     ACOUSTIC_RECORDING,
     ACOUSTIC_CALIBRATION,
+    RECOGNITION_CALIBRATION,
 }
 
 private data class AcousticCompensation(
@@ -222,6 +223,9 @@ private data class PracticeUiState(
     val segmentedRecognitionEnabled: Boolean = false,
     val offlineRecognitionStatus: String = "Checking on-device recognition...",
     val voiceStatus: String = "Loading voices...",
+    val speechCalibrationRunning: Boolean = false,
+    val speechCalibrationStatus: String = "",
+    val savedSpeechCalibration: SpeechCalibrationReport? = null,
     val acousticAnswerMatchingEnabled: Boolean = false,
     val acousticComparisonUsesMicrophone: Boolean = false,
     val acousticReferenceAudioReady: Boolean = false,
@@ -274,6 +278,11 @@ class MainActivity : androidx.activity.ComponentActivity() {
     private val mainHandler = Handler(Looper.getMainLooper())
     private var speechRecognizer: SpeechRecognizer? = null
     private var speechRecognizerIsOnDevice: Boolean? = null
+    private var calibrationRecognizer: SpeechRecognizer? = null
+    private var speechCalibrationAttemptId = 0L
+    private var pendingSpeechCalibrationPhrase: String? = null
+    private var speechCalibrationTimeout: Runnable? = null
+    private var speechCalibrationOwnsService = false
     private var textToSpeech: TextToSpeech? = null
     private var acousticVoiceMatcher: AcousticVoiceMatcher? = null
     private var microphonePermissionPurpose = MicrophonePermissionPurpose.PRACTICE
@@ -365,6 +374,21 @@ class MainActivity : androidx.activity.ComponentActivity() {
                     }
                 }
             }
+            MicrophonePermissionPurpose.RECOGNITION_CALIBRATION -> {
+                microphonePermissionPurpose = MicrophonePermissionPurpose.PRACTICE
+                val phrase = pendingSpeechCalibrationPhrase
+                pendingSpeechCalibrationPhrase = null
+                if (granted && phrase != null) {
+                    runSpeechCalibration(phrase)
+                } else if (!granted) {
+                    updateState {
+                        copy(
+                            speechCalibrationRunning = false,
+                            speechCalibrationStatus = "Allow microphone access to run speech calibration.",
+                        )
+                    }
+                }
+            }
             MicrophonePermissionPurpose.PRACTICE -> if (granted) {
                 beginPrompt()
             } else {
@@ -424,6 +448,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
             loadSavedReportDictionaries()
             loadSavedSegmentedRecognition()
             loadSavedRecognitionCompleteSilence()
+            loadSavedSpeechCalibration()
             loadSavedAcousticSettings()
         }
         logStartupPhase("recognition_mode", " offline=${uiState.offlineRecognitionEnabled}")
@@ -471,6 +496,9 @@ class MainActivity : androidx.activity.ComponentActivity() {
                             onOfflineRecognitionChange = ::saveOfflineRecognition,
                             onSegmentedRecognitionChange = ::saveSegmentedRecognition,
                             onRecognitionSilenceChange = ::saveRecognitionCompleteSilence,
+                            onRunSpeechCalibration = ::requestSpeechCalibration,
+                            onCancelSpeechCalibration = ::cancelSpeechCalibration,
+                            onClearSpeechCalibration = ::clearSpeechCalibration,
                             onAcousticModeChange = ::saveAcousticMode,
                             onCompareAcousticWords = ::runAcousticComparison,
                             onAcousticToleranceChange = ::saveAcousticTolerance,
@@ -762,6 +790,29 @@ class MainActivity : androidx.activity.ComponentActivity() {
         ).coerceIn(0, MAX_RECOGNITION_COMPLETE_SILENCE_HALF_SECONDS)
         preferences.edit().remove(LEGACY_RECOGNITION_SILENCE_KEY).apply()
         uiState = uiState.copy(recognitionCompleteSilenceHalfSeconds = savedHalfSeconds)
+    }
+
+    private fun loadSavedSpeechCalibration() {
+        val preferences = getPreferences(MODE_PRIVATE)
+        val language = preferences.getString(SPEECH_CALIBRATION_LANGUAGE_KEY, null) ?: return
+        val expected = preferences.getString(SPEECH_CALIBRATION_EXPECTED_KEY, null) ?: return
+        val recognized = preferences.getString(SPEECH_CALIBRATION_RECOGNIZED_KEY, null) ?: return
+        val averageRms = preferences.getFloat(SPEECH_CALIBRATION_AVERAGE_RMS_KEY, Float.NaN)
+        val peakRms = preferences.getFloat(SPEECH_CALIBRATION_PEAK_RMS_KEY, Float.NaN)
+        uiState = uiState.copy(
+            savedSpeechCalibration = SpeechCalibrationReport(
+                language = language,
+                offline = preferences.getBoolean(SPEECH_CALIBRATION_OFFLINE_KEY, false),
+                expectedText = expected,
+                recognizedText = recognized,
+                matched = preferences.getBoolean(SPEECH_CALIBRATION_MATCHED_KEY, false),
+                metrics = SpeechCalibrationMetrics(
+                    averageRmsDb = averageRms.takeIf(Float::isFinite),
+                    peakRmsDb = peakRms.takeIf(Float::isFinite),
+                ),
+                completedAtMillis = preferences.getLong(SPEECH_CALIBRATION_TIMESTAMP_KEY, 0L),
+            ),
+        )
     }
 
     private fun loadSavedAcousticSettings() {
@@ -1300,6 +1351,248 @@ class MainActivity : androidx.activity.ComponentActivity() {
             .putInt(RECOGNITION_COMPLETE_SILENCE_KEY, bounded)
             .apply()
         updateState { copy(recognitionCompleteSilenceHalfSeconds = bounded) }
+    }
+
+    private fun requestSpeechCalibration(expectedPhrase: String) {
+        val phrase = expectedPhrase.trim()
+        if (phrase.isBlank()) {
+            updateState { copy(speechCalibrationStatus = "Enter a phrase to test recognition.") }
+            return
+        }
+        if (uiState.isActive || uiState.speechCalibrationRunning) {
+            updateState { copy(speechCalibrationStatus = "Pause practice before starting calibration.") }
+            return
+        }
+        val language = uiState.currentAnswerRecognitionLanguage
+        offlineRecognitionBlockReason(language)?.let { reason ->
+            updateState { copy(speechCalibrationStatus = reason) }
+            return
+        }
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO) !=
+            PackageManager.PERMISSION_GRANTED
+        ) {
+            pendingSpeechCalibrationPhrase = phrase
+            microphonePermissionPurpose = MicrophonePermissionPurpose.RECOGNITION_CALIBRATION
+            microphonePermission.launch(Manifest.permission.RECORD_AUDIO)
+            return
+        }
+        runSpeechCalibration(phrase)
+    }
+
+    private fun runSpeechCalibration(expectedPhrase: String) {
+        if (uiState.isActive || uiState.speechCalibrationRunning) return
+        val language = uiState.currentAnswerRecognitionLanguage
+        val offline = uiState.offlineRecognitionEnabled
+        val recognizerAvailable = if (offline) {
+            isOnDeviceRecognizerAvailable()
+        } else {
+            SpeechRecognizer.isRecognitionAvailable(this)
+        }
+        if (!recognizerAvailable) {
+            updateState {
+                copy(
+                    speechCalibrationStatus = if (offline) {
+                        "On-device speech recognition is unavailable. Turn off Offline recognition or install an on-device recognition service."
+                    } else {
+                        "Speech recognition is unavailable. Install or enable a speech recognition service in Android settings."
+                    },
+                )
+            }
+            return
+        }
+        if (!startPracticeService()) {
+            updateState {
+                copy(speechCalibrationStatus = "Could not start the microphone foreground service; see the practice status for details.")
+            }
+            return
+        }
+        speechCalibrationOwnsService = true
+        val attemptId = ++speechCalibrationAttemptId
+        val rmsValues = mutableListOf<Float>()
+        var speechDetected = false
+        updateState {
+            copy(
+                speechCalibrationRunning = true,
+                speechCalibrationStatus = "Starting calibration for $language (${if (offline) "offline" else "online"} recognition)...",
+            )
+        }
+        try {
+            calibrationRecognizer = if (offline) {
+                SpeechRecognizer.createOnDeviceSpeechRecognizer(this)
+            } else {
+                SpeechRecognizer.createSpeechRecognizer(this)
+            }
+            calibrationRecognizer?.setRecognitionListener(object : RecognitionListener {
+                override fun onReadyForSpeech(params: Bundle?) {
+                    if (speechCalibrationAttemptId != attemptId) return
+                    updateState {
+                        copy(speechCalibrationStatus = "Speak the phrase now: \"$expectedPhrase\"")
+                    }
+                }
+
+                override fun onBeginningOfSpeech() {
+                    if (speechCalibrationAttemptId != attemptId) return
+                    speechDetected = true
+                    updateState { copy(speechCalibrationStatus = "Speech detected. Recognizing...") }
+                }
+
+                override fun onRmsChanged(rmsdB: Float) {
+                    if (speechCalibrationAttemptId == attemptId && speechDetected &&
+                        rmsValues.size < MAX_CALIBRATION_RMS_SAMPLES
+                    ) {
+                        rmsValues += rmsdB
+                    }
+                }
+
+                override fun onBufferReceived(buffer: ByteArray?) = Unit
+                override fun onEndOfSpeech() {
+                    if (speechCalibrationAttemptId == attemptId) {
+                        updateState { copy(speechCalibrationStatus = "Processing calibration result...") }
+                    }
+                }
+
+                override fun onError(error: Int) {
+                    if (speechCalibrationAttemptId != attemptId) return
+                    val message = if (error == SpeechRecognizer.ERROR_NO_MATCH) {
+                        "No speech was recognized. Check microphone placement and try again."
+                    } else {
+                        "Speech calibration failed: ${recognitionSupportErrorName(error)} (Android error $error)."
+                    }
+                    finishSpeechCalibration(attemptId, message)
+                }
+
+                override fun onResults(results: Bundle?) {
+                    if (speechCalibrationAttemptId != attemptId) return
+                    val alternatives = results
+                        ?.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION)
+                        .orEmpty()
+                        .filter(String::isNotBlank)
+                    val recognized = alternatives.firstOrNull {
+                        speechCalibrationMatches(expectedPhrase, it)
+                    } ?: alternatives.firstOrNull().orEmpty()
+                    val report = SpeechCalibrationReport(
+                        language = language,
+                        offline = offline,
+                        expectedText = expectedPhrase,
+                        recognizedText = recognized,
+                        matched = speechDetected && alternatives.any {
+                            speechCalibrationMatches(expectedPhrase, it)
+                        },
+                        metrics = speechCalibrationMetrics(rmsValues),
+                        completedAtMillis = System.currentTimeMillis(),
+                    )
+                    val saved = saveSpeechCalibrationReport(report)
+                    val status = when {
+                        !saved -> "Calibration completed, but its result could not be saved."
+                        report.matched -> "Calibration passed: the phrase was recognized."
+                        recognized.isBlank() -> "Calibration completed, but no phrase was returned."
+                        else -> "Calibration completed: the recognized phrase differs from the expected phrase."
+                    }
+                    updateState { copy(savedSpeechCalibration = report) }
+                    finishSpeechCalibration(attemptId, status)
+                }
+
+                override fun onPartialResults(partialResults: Bundle?) = Unit
+                override fun onEvent(eventType: Int, params: Bundle?) = Unit
+                override fun onSegmentResults(segmentResults: Bundle) = Unit
+                override fun onEndOfSegmentedSession() = Unit
+            })
+            val intent = Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH).apply {
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL, RecognizerIntent.LANGUAGE_MODEL_FREE_FORM)
+                putExtra(RecognizerIntent.EXTRA_LANGUAGE, language)
+                putExtra(RecognizerIntent.EXTRA_MAX_RESULTS, 5)
+                putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS, false)
+                val completeSilenceMillis =
+                    recognitionCompleteSilenceMillis(uiState.recognitionCompleteSilenceHalfSeconds)
+                putExtra(
+                    RecognizerIntent.EXTRA_SPEECH_INPUT_COMPLETE_SILENCE_LENGTH_MILLIS,
+                    completeSilenceMillis,
+                )
+                putExtra(
+                    RecognizerIntent.EXTRA_SPEECH_INPUT_POSSIBLY_COMPLETE_SILENCE_LENGTH_MILLIS,
+                    completeSilenceMillis,
+                )
+            }
+            val timeout = Runnable {
+                finishSpeechCalibration(
+                    attemptId,
+                    "Speech calibration timed out. Check the recognition service and try again.",
+                )
+            }
+            speechCalibrationTimeout = timeout
+            mainHandler.postDelayed(timeout, SPEECH_CALIBRATION_TIMEOUT_MILLIS)
+            calibrationRecognizer?.startListening(intent)
+                ?: error("Could not create a speech recognizer.")
+        } catch (error: RuntimeException) {
+            finishSpeechCalibration(
+                attemptId,
+                "Could not start speech calibration: ${error.message ?: "recognition service error"}.",
+            )
+        }
+    }
+
+    private fun saveSpeechCalibrationReport(report: SpeechCalibrationReport): Boolean {
+        val editor = getPreferences(MODE_PRIVATE).edit()
+            .putString(SPEECH_CALIBRATION_LANGUAGE_KEY, report.language)
+            .putBoolean(SPEECH_CALIBRATION_OFFLINE_KEY, report.offline)
+            .putString(SPEECH_CALIBRATION_EXPECTED_KEY, report.expectedText)
+            .putString(SPEECH_CALIBRATION_RECOGNIZED_KEY, report.recognizedText)
+            .putBoolean(SPEECH_CALIBRATION_MATCHED_KEY, report.matched)
+            .putLong(SPEECH_CALIBRATION_TIMESTAMP_KEY, report.completedAtMillis)
+        report.metrics.averageRmsDb?.let { editor.putFloat(SPEECH_CALIBRATION_AVERAGE_RMS_KEY, it) }
+            ?: editor.remove(SPEECH_CALIBRATION_AVERAGE_RMS_KEY)
+        report.metrics.peakRmsDb?.let { editor.putFloat(SPEECH_CALIBRATION_PEAK_RMS_KEY, it) }
+            ?: editor.remove(SPEECH_CALIBRATION_PEAK_RMS_KEY)
+        return editor.commit()
+    }
+
+    private fun clearSpeechCalibration() {
+        val saved = getPreferences(MODE_PRIVATE).edit()
+            .remove(SPEECH_CALIBRATION_LANGUAGE_KEY)
+            .remove(SPEECH_CALIBRATION_OFFLINE_KEY)
+            .remove(SPEECH_CALIBRATION_EXPECTED_KEY)
+            .remove(SPEECH_CALIBRATION_RECOGNIZED_KEY)
+            .remove(SPEECH_CALIBRATION_MATCHED_KEY)
+            .remove(SPEECH_CALIBRATION_TIMESTAMP_KEY)
+            .remove(SPEECH_CALIBRATION_AVERAGE_RMS_KEY)
+            .remove(SPEECH_CALIBRATION_PEAK_RMS_KEY)
+            .commit()
+        if (!saved) {
+            updateState { copy(speechCalibrationStatus = "Could not clear the saved calibration result.") }
+            return
+        }
+        updateState {
+            copy(
+                savedSpeechCalibration = null,
+                speechCalibrationStatus = "Saved calibration result cleared.",
+            )
+        }
+    }
+
+    private fun cancelSpeechCalibration() {
+        val attemptId = speechCalibrationAttemptId
+        if (uiState.speechCalibrationRunning) {
+            finishSpeechCalibration(attemptId, "Speech calibration cancelled.")
+        }
+    }
+
+    private fun finishSpeechCalibration(attemptId: Long, status: String) {
+        if (speechCalibrationAttemptId != attemptId) return
+        speechCalibrationAttemptId++
+        speechCalibrationTimeout?.let(mainHandler::removeCallbacks)
+        speechCalibrationTimeout = null
+        calibrationRecognizer?.destroy()
+        calibrationRecognizer = null
+        if (speechCalibrationOwnsService) {
+            stopPracticeService()
+            speechCalibrationOwnsService = false
+        }
+        updateState {
+            copy(
+                speechCalibrationRunning = false,
+                speechCalibrationStatus = status,
+            )
+        }
     }
 
     private fun isOnDeviceRecognizerAvailable(): Boolean =
@@ -3458,6 +3751,7 @@ class MainActivity : androidx.activity.ComponentActivity() {
 
     override fun onDestroy() {
         finishHistorySession()
+        cancelSpeechCalibration()
         cancelRecognition()
         acousticVoiceMatcher?.close()
         cancelSpeech()
@@ -3487,6 +3781,16 @@ class MainActivity : androidx.activity.ComponentActivity() {
         private const val SEGMENTED_RECOGNITION_KEY = "voicePractice.segmentedRecognition"
         private const val RECOGNITION_COMPLETE_SILENCE_KEY = "voicePractice.recognitionCompleteSilenceHalfSeconds"
         private const val LEGACY_RECOGNITION_SILENCE_KEY = "voicePractice.answerCheckDelayHalfSeconds"
+        private const val SPEECH_CALIBRATION_LANGUAGE_KEY = "voicePractice.speechCalibration.language"
+        private const val SPEECH_CALIBRATION_OFFLINE_KEY = "voicePractice.speechCalibration.offline"
+        private const val SPEECH_CALIBRATION_EXPECTED_KEY = "voicePractice.speechCalibration.expected"
+        private const val SPEECH_CALIBRATION_RECOGNIZED_KEY = "voicePractice.speechCalibration.recognized"
+        private const val SPEECH_CALIBRATION_MATCHED_KEY = "voicePractice.speechCalibration.matched"
+        private const val SPEECH_CALIBRATION_TIMESTAMP_KEY = "voicePractice.speechCalibration.timestamp"
+        private const val SPEECH_CALIBRATION_AVERAGE_RMS_KEY = "voicePractice.speechCalibration.averageRms"
+        private const val SPEECH_CALIBRATION_PEAK_RMS_KEY = "voicePractice.speechCalibration.peakRms"
+        private const val MAX_CALIBRATION_RMS_SAMPLES = 300
+        private const val SPEECH_CALIBRATION_TIMEOUT_MILLIS = 30_000L
         private const val ACOUSTIC_MODE_KEY = "voicePractice.acousticAnswerMatching"
         private const val ACOUSTIC_TOLERANCE_KEY = "voicePractice.acousticTolerance"
         private const val ACOUSTIC_COMPENSATION_MFCC_KEY = "voicePractice.acousticCompensationMfcc"
@@ -3520,6 +3824,9 @@ private fun VoicePracticeScreen(
     onOfflineRecognitionChange: (Boolean) -> Unit,
     onSegmentedRecognitionChange: (Boolean) -> Unit,
     onRecognitionSilenceChange: (Int) -> Unit,
+    onRunSpeechCalibration: (String) -> Unit,
+    onCancelSpeechCalibration: () -> Unit,
+    onClearSpeechCalibration: () -> Unit,
     onAcousticModeChange: (Boolean) -> Unit,
     onCompareAcousticWords: (String, String) -> Unit,
     onAcousticToleranceChange: (Int) -> Unit,
@@ -3559,6 +3866,9 @@ private fun VoicePracticeScreen(
     var acousticReferenceWord by remember { mutableStateOf("") }
     var acousticComparisonWord by remember { mutableStateOf("") }
     var acousticGraphsOpen by remember { mutableStateOf(false) }
+    var speechCalibrationPhrase by remember(state.savedSpeechCalibration?.expectedText) {
+        mutableStateOf(state.savedSpeechCalibration?.expectedText.orEmpty())
+    }
     val selectedDictionaryPaths = selectedAssetPaths(state.assetHierarchy).sorted()
     val filterStorageKey = remember(selectedDictionaryPaths) {
         "voicePractice.savedTestFilters.${selectedDictionaryPaths.joinToString("|")}"
@@ -3765,6 +4075,81 @@ private fun VoicePracticeScreen(
                         fontSize = 11.sp,
                         lineHeight = 16.sp,
                     )
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Microphone and recognition calibration", color = Ink, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
+                        Text(
+                            "Enter a phrase in the selected answer language. The test listens with the current online/offline recognizer, checks its result, and records the reported input level.",
+                            color = Muted,
+                            fontSize = 11.sp,
+                            lineHeight = 16.sp,
+                        )
+                        OutlinedTextField(
+                            value = speechCalibrationPhrase,
+                            onValueChange = { speechCalibrationPhrase = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("Phrase to speak · ${state.currentAnswerRecognitionLanguage}") },
+                            singleLine = true,
+                            enabled = !state.speechCalibrationRunning,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Button(
+                                onClick = { onRunSpeechCalibration(speechCalibrationPhrase) },
+                                enabled = !state.isActive && !state.speechCalibrationRunning &&
+                                    speechCalibrationPhrase.isNotBlank(),
+                                modifier = Modifier.weight(1f),
+                                colors = ButtonDefaults.buttonColors(containerColor = Green),
+                            ) {
+                                Text("Calibrate")
+                            }
+                            if (state.speechCalibrationRunning) {
+                                OutlinedButton(
+                                    onClick = onCancelSpeechCalibration,
+                                    modifier = Modifier.weight(1f),
+                                ) {
+                                    Text("Cancel")
+                                }
+                            }
+                        }
+                        if (state.speechCalibrationStatus.isNotBlank()) {
+                            Text(
+                                state.speechCalibrationStatus,
+                                color = when {
+                                    state.speechCalibrationRunning -> Muted
+                                    state.speechCalibrationStatus.startsWith("Calibration passed") ||
+                                        state.speechCalibrationStatus.startsWith("Saved calibration") -> GreenDark
+                                    state.speechCalibrationStatus.startsWith("Calibration completed") -> Coral
+                                    else -> Muted
+                                },
+                                fontSize = 12.sp,
+                                lineHeight = 17.sp,
+                            )
+                        }
+                        state.savedSpeechCalibration?.let { report ->
+                            val averageLevel = report.metrics.averageRmsDb?.let {
+                                "%.1f dB".format(Locale.US, it)
+                            } ?: "unavailable"
+                            val peakLevel = report.metrics.peakRmsDb?.let {
+                                "%.1f dB".format(Locale.US, it)
+                            } ?: "unavailable"
+                            Text(
+                                "Last result · ${formatHistoryDate(report.completedAtMillis, "yyyy-MM-dd HH:mm")} · " +
+                                    "${report.language} · ${if (report.offline) "offline" else "online"} · " +
+                                    "${if (report.matched) "passed" else "not matched"}\n" +
+                                    "Expected: ${report.expectedText}\n" +
+                                    "Recognized: ${report.recognizedText.ifBlank { "no result" }}\n" +
+                                    "Input level: average $averageLevel, peak $peakLevel",
+                                color = if (report.matched) GreenDark else Muted,
+                                fontSize = 11.sp,
+                                lineHeight = 16.sp,
+                            )
+                            OutlinedButton(
+                                onClick = onClearSpeechCalibration,
+                                enabled = !state.speechCalibrationRunning,
+                            ) {
+                                Text("Clear saved result")
+                            }
+                        }
+                    }
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.SpaceBetween,
